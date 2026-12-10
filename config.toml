@@ -1,0 +1,156 @@
+# Every number in this file is an assumption chosen to look plausible.
+# Nothing is calibrated to a real broker, LP or market.
+
+[sim]
+seed = 7
+start = "2026-11-30"      # a Monday; days run consecutively, so keep days <= 5
+days = 5
+feed_delay_ms = 30        # aggregation + publishing delay of the client feed
+
+[market]
+# relative activity by UTC hour (0..23): quiet Asia, London open, London/NY overlap, late NY
+activity = [0.4, 0.4, 0.4, 0.4, 0.5, 0.6, 0.8, 1.2, 1.3, 1.2, 1.1, 1.0,
+            1.2, 1.7, 1.8, 1.7, 1.4, 1.1, 0.9, 0.8, 0.6, 0.4, 0.3, 0.3]
+event_rate = 0.1          # chance the mid moves in one 100 ms step at average activity
+micro_jumps_per_day = 30  # small sudden moves per symbol per day
+micro_jump_spreads = 4    # their size (sd), in normal LP1 spreads
+news_jump_spreads = 40    # size (sd) of the jump at a news release
+news_burst = 6            # extra volatility right after a release (multiple of normal)
+news_burst_tau_s = 20     # decay time of that burst
+news_widen = 3            # extra LP spread around a release (multiple of normal)
+news_widen_tau_s = 40     # decay time of the widening
+news_widen_lead_s = 5     # LPs widen this long before the release
+
+# synthetic calendar: day is 1-based from sim.start, time is UTC
+[[news]]
+day = 2
+time = "13:30"
+name = "US CPI"
+importance = "high"
+
+[[news]]
+day = 5
+time = "13:30"
+name = "US NFP"
+importance = "high"
+
+[lps.LP1]
+lag_ms = 5
+spread_mult = 1.0
+size_lots = 50
+
+[lps.LP2]
+lag_ms = 20
+spread_mult = 1.3
+size_lots = 30
+
+# the slow LP: sometimes freezes its quote, sometimes sends an off-market price
+[lps.LP3]
+lag_ms = 80
+spread_mult = 1.2
+size_lots = 20
+stale_per_day = 60        # random freezes per symbol per day
+stale_on_jump = 0.6       # chance of a freeze starting just before a sudden move
+stale_s = [0.5, 3.0]      # freeze length, seconds
+off_market_per_day = 3
+off_market_spreads = 8    # how far off, in normal spreads
+
+# MT5-style symbol specification.
+# pip: quoting unit used for spreads and markouts. point = 10^-digits.
+# spread_pips: LP1 normal spread. markup_pips: total added by the broker (half per side).
+# swap_long / swap_short: points per lot per night. swap_3day: weekday charged x3 (0 = Sunday).
+[symbols.XAUUSD]
+asset_class = "metal"
+digits = 2
+pip = 0.1
+contract_size = 100
+profit_ccy = "USD"
+price = 4000.0
+daily_vol = 0.010
+spread_pips = 2.5
+markup_pips = 1.0
+swap_long = -45.0
+swap_short = 22.0
+swap_3day = 3
+margin_rate = 0.002
+limit_usd = 20_000_000
+
+[symbols.EURUSD]
+asset_class = "fx"
+digits = 5
+pip = 0.0001
+contract_size = 100_000
+profit_ccy = "USD"
+price = 1.1600
+daily_vol = 0.005
+spread_pips = 0.2
+markup_pips = 0.4
+swap_long = -6.5
+swap_short = 2.1
+swap_3day = 3
+margin_rate = 0.002
+limit_usd = 10_000_000
+
+[symbols.GBPUSD]
+asset_class = "fx"
+digits = 5
+pip = 0.0001
+contract_size = 100_000
+profit_ccy = "USD"
+price = 1.3300
+daily_vol = 0.0055
+spread_pips = 0.4
+markup_pips = 0.5
+swap_long = -3.2
+swap_short = 0.4
+swap_3day = 3
+margin_rate = 0.002
+limit_usd = 10_000_000
+
+[symbols.USDJPY]
+asset_class = "fx"
+digits = 3
+pip = 0.01
+contract_size = 100_000
+profit_ccy = "JPY"
+price = 155.00
+daily_vol = 0.006
+spread_pips = 0.3
+markup_pips = 0.4
+swap_long = 9.5
+swap_short = -21.0
+swap_3day = 3
+margin_rate = 0.002
+limit_usd = 10_000_000
+
+[symbols.USOIL]
+asset_class = "commodity"
+digits = 2
+pip = 0.01
+contract_size = 1000
+profit_ccy = "USD"
+price = 62.00
+daily_vol = 0.020
+spread_pips = 2.0
+markup_pips = 1.0
+swap_long = -1.2
+swap_short = 0.3
+swap_3day = 3
+margin_rate = 0.01
+limit_usd = 3_000_000
+
+[symbols.US500]
+asset_class = "index"
+digits = 1
+pip = 0.1
+contract_size = 10
+profit_ccy = "USD"
+price = 6800.0
+daily_vol = 0.010
+spread_pips = 4.0
+markup_pips = 2.0
+swap_long = -12.0
+swap_short = 3.0
+swap_3day = 5
+margin_rate = 0.01
+limit_usd = 5_000_000
