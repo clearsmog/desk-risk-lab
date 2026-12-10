@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import build, charts, config, db, detect
+from . import alerts, build, charts, config, db, detect, report
 
 
 def cmd_build(args):
@@ -15,6 +15,7 @@ def cmd_build(args):
     build.build_market(cfg, args.data)
     build.build_flow(cfg, args.data)
     counts = db.load(args.data, args.db)
+    counts["alerts"] = alerts.store(cfg, args.db)
     for table, rows in counts.items():
         print(f"{table:<14}{rows:>12,}")
     print(f"built {cfg['sim']['days']} day(s) in {time.perf_counter() - t0:.1f} s -> {args.db}")
@@ -51,6 +52,26 @@ def cmd_detect(args):
                 f"\nLP feed faults (check 08): found {feed['found']} of {feed['labelled']} labelled, "
                 f"precision {feed['precision']:.2f}, recall {feed['recall']:.2f}, by LP {feed['found_by_lp']}"
             )
+
+
+def cmd_alerts(args):
+    with db.connect(args.db) as con:
+        where = "WHERE ts >= ?::DATE AND ts < ?::DATE + 1" if args.date else ""
+        found = con.execute(f"SELECT * FROM alerts {where} ORDER BY ts", [args.date] * 2 if args.date else []).df()
+    print(found.groupby(["rule", "severity"]).size().unstack(fill_value=0).to_string())
+    print()
+    print(found.tail(args.rows).to_string(index=False))
+
+
+def cmd_report(args):
+    cfg = config.load(args.config)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    with db.connect(args.db) as con:
+        text = report.build(con, cfg, args.date)
+    path = out / f"report-{args.date}.md"
+    path.write_text(text)
+    print(f"report written to {path}")
 
 
 def cmd_charts(args):
@@ -99,6 +120,16 @@ def main():
     p.add_argument("--from-ts")
     p.add_argument("--to-ts")
     p.set_defaults(func=cmd_detect)
+
+    p = sub.add_parser("alerts", help="show the alerts stored by build")
+    p.add_argument("--date", help="one day, e.g. 2026-12-03; default is every day")
+    p.add_argument("--rows", type=int, default=30, help="latest alerts to print")
+    p.set_defaults(func=cmd_alerts)
+
+    p = sub.add_parser("report", help="write the daily desk report as Markdown")
+    p.add_argument("--date", required=True, help="the day, e.g. 2026-12-03")
+    p.add_argument("--out", default="reports")
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("charts", help="write the README charts as PNG")
     p.add_argument("--out", default="docs/img")

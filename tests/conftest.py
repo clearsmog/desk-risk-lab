@@ -3,7 +3,7 @@ import copy
 import pandas as pd
 import pytest
 
-from desklab import build, config, db
+from desklab import alerts, build, config, db
 
 
 def small_cfg():
@@ -28,6 +28,7 @@ def world(cfg, tmp_path_factory):
     root = tmp_path_factory.mktemp("world")
     counts = build.build_market(cfg, root / "data") | build.build_flow(cfg, root / "data")
     db.load(root / "data", root / "desk.duckdb")
+    alerts.store(cfg, root / "desk.duckdb")
     tables = {
         name: pd.read_parquet(root / "data" / name)
         for name in ("lp_quotes", "ticks")

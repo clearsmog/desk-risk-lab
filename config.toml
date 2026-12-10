@@ -253,6 +253,45 @@ swap_min_usd = 500         # swap abuse: swap a normal account would have paid
 scalp_min_trades = 50
 scalp_median_hold_s = 60
 
+# Alerts. Each rule is sql/alerts/<name>.sql (two are in desklab/alerts.py).
+# A value at or above warn raises a warning; at or above breach, a breach.
+[alerts.exposure]          # share of the symbol's limit in use
+warn = 0.8
+breach = 1.0
+
+[alerts.house_pnl]         # loss since the start of the day, USD, checked every hour
+warn = 50000
+breach = 100000
+
+[alerts.toxic_account]     # accounts newly flagged at the end of each day (always a warning)
+
+[alerts.feed_fault]        # feed faults per LP and symbol in an hour
+warn = 5
+breach = 10
+
+[alerts.spread_wide]       # seconds the client spread stayed above mult x its median, outside news
+mult = 3
+warn = 10
+breach = 60
+
+[alerts.lp_rejects]        # share of orders an LP rejected in an hour
+min_orders = 20
+warn = 0.10
+breach = 0.25
+
+[alerts.lp_latency]        # 95th-percentile LP latency in an hour, ms
+min_orders = 20
+warn = 300
+breach = 500
+
+[alerts.off_market_fill]   # normal spreads a fill was on the client's side of the mid
+warn = 4
+breach = 8
+
+[alerts.large_ticket]      # one B-book deal as a share of the symbol's limit
+warn = 0.5
+breach = 1.0
+
 # MT5-style symbol specification.
 # pip: quoting unit used for spreads and markouts. point = 10^-digits.
 # spread_pips: LP1 normal spread. markup_pips: total added by the broker (half per side).

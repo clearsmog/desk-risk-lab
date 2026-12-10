@@ -1,6 +1,7 @@
 """DuckDB is the query store. Every check is a .sql file in sql/, run through run()."""
 
 import re
+from datetime import timedelta
 from pathlib import Path
 
 import duckdb
@@ -23,7 +24,16 @@ def load(data_dir, db_path="desk.duckdb"):
             )
             counts[p.stem] = con.execute(f"SELECT count(*) FROM {p.stem}").fetchall()[0][0]
         con.execute(sql_text("00_views"))
+        first, last = period(con)
+        store(con, "feed_faults", run(con, "08", from_ts=first, to_ts=last + timedelta(seconds=1)))
     return counts
+
+
+def store(con, table, df):
+    """Save a DataFrame as a table (needs a connection opened with read_only=False)."""
+    con.register("incoming", df)
+    con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM incoming")
+    con.unregister("incoming")
 
 
 def sql_text(name):

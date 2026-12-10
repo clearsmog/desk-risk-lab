@@ -36,6 +36,20 @@ def quote_window(symbol, lp, ts_from, ts_to):
         return charts.quote_window(con, symbol, lp, ts_from, ts_to)
 
 
+@st.cache_data(show_spinner=False)
+def recent_alerts(as_of):
+    """Alerts stored by `desklab build` in the 24 hours before as_of, breaches first."""
+    with db.connect(DB) as con:
+        return con.execute(
+            """
+            SELECT ts, severity, rule, entity, value, threshold, detail FROM alerts
+            WHERE ts <= ?::TIMESTAMP AND ts > ?::TIMESTAMP - INTERVAL 24 HOUR
+            ORDER BY severity, ts DESC
+            """,
+            [as_of, as_of],
+        ).df()
+
+
 def show_sql(*names):
     with st.expander("SQL behind this section"):
         for name in names:
@@ -93,6 +107,22 @@ def monitor():
         )
     plot(charts.exposure_history(check("01c", from_ts=START, to_ts=as_of)))
     show_sql("01", "01c")
+
+    found = recent_alerts(as_of)
+    st.subheader("Alerts in the last 24 hours")
+    st.caption(
+        f"{(found['severity'] == 'breach').sum()} breaches and {(found['severity'] == 'warning').sum()} warnings. "
+        "Rules and thresholds are in config.toml; each rule is a query in sql/alerts/."
+    )
+    st.dataframe(
+        found, hide_index=True, width="stretch", height=280,
+        column_config={
+            "ts": st.column_config.DatetimeColumn("Time (UTC)", format="ddd HH:mm:ss"),
+            "severity": "Severity", "rule": "Rule", "entity": "Entity",
+            "value": st.column_config.NumberColumn("Value", format="%.2f"),
+            "threshold": st.column_config.NumberColumn("Threshold", format="%.2f"), "detail": "Detail",
+        },
+    )
 
     st.subheader("House P&L by symbol and book")
     table = pnl.pivot(index="symbol", columns="book", values="house_pnl_usd").fillna(0)

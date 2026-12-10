@@ -4,16 +4,18 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation, the core checks and a three-page dashboard are built. Alerts, a daily report and an A/B routing test are next.
+Status: the simulation, the core checks, a three-page dashboard, alerts, a daily report and LP reconciliation are built. An A/B routing test is next.
 
 ## Run
 
 ```
 uv sync
-uv run desklab build            # 5 simulated days, about 11 million rows, about 15 seconds
+uv run desklab build            # 5 simulated days, about 11 million rows, about 50 seconds
 uv run desklab detect --score   # flag accounts from days 1-3, compare with the planted labels
 uv run desklab sql 01           # any check in sql/ by number: exposure against limits
 uv run desklab sql 07           # LP execution quality
+uv run desklab alerts --date 2026-12-03   # the alerts raised that day
+uv run desklab report --date 2026-12-03   # the daily desk report, as Markdown
 uv run desklab charts           # writes docs/img/*.png
 uv run streamlit run app.py     # the dashboard
 uv run pytest -q
@@ -71,6 +73,28 @@ LP1 slips both ways, so it is passing on the market. LP2 never slips but rejects
 
 ![LP and feed quality page](docs/img/dashboard_quality.png)
 
+## Alerts, daily report, reconciliation
+
+`desklab build` runs nine alert rules over the week and stores what they raise. Seven are one query each in `sql/alerts/`; two (house loss for the day, newly flagged accounts) call existing checks from `desklab/alerts.py`. Thresholds are in `config.toml`.
+
+| Rule | Raised when | Warning | Breach | Raised in 5 days |
+|---|---|---|---|---|
+| `exposure` | A symbol's house position passes a share of its limit | 80% | 100% | 13 |
+| `house_pnl` | House loss since 00:00, checked hourly | 50k USD | 100k USD | 2 |
+| `toxic_account` | An account is newly flagged at the end of a day | any | | 15 |
+| `feed_fault` | Feed faults for one LP and symbol in an hour | 5 | 10 | 21 |
+| `spread_wide` | Client spread above 3x its median, away from news | 10 s | 60 s | 0 |
+| `lp_rejects` | Share of orders an LP rejected in an hour (20 orders or more) | 10% | 25% | 8 |
+| `lp_latency` | An LP's 95th-percentile latency in an hour | 300 ms | 500 ms | 0 |
+| `off_market_fill` | A fill on the client's side of the mid, in normal spreads | 4 | 8 | 43 |
+| `large_ticket` | One B-book deal as a share of the symbol's limit | 50% | 100% | 17 |
+
+Every `feed_fault` alert falls in an hour where a fault was planted for that LP and symbol (tested). `spread_wide` raised nothing because in this simulation the spread widens only around scheduled news, which the rule excludes.
+
+`desklab report --date D` writes the day's report from the same checks: house P&L by book, positions and their peak, alerts, flagged accounts, client winners and losers, LP execution, feed faults and reconciliation. A sample is in [docs/report-2026-12-03.md](docs/report-2026-12-03.md).
+
+`sql/12_recon.sql` compares every A-book client deal with the LP fill for the same order and returns the breaks. The simulated week has none; the test deletes a fill, changes a volume and deletes a deal, and expects those three breaks.
+
 ### Three of the checks
 
 Markout (`sql/00_views.sql`): how far the reference price moved in the client's favour after each opening fill.
@@ -120,6 +144,8 @@ GROUP BY symbol
 | `08_feed_quality.sql` | LP feed faults: frozen quotes and off-market prices |
 | `08b_spread_by_hour.sql` | Client spread by symbol and hour |
 | `09_flags.sql` | One flag per account from checks 03 to 06 |
+| `12_recon.sql` | A-book deals against LP fills: breaks |
+| `alerts/*.sql` | One alert rule each |
 
 ## Market data
 
@@ -182,7 +208,8 @@ The bridge:
 - LPs show one price and one size each (top of book only), and order size does not affect the fill.
 - Prices run 24 hours a day for five days with no session breaks.
 - Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
-- Swaps, margin calls and stop-outs are not applied yet.
+- Swaps, margin calls and stop-outs are not applied yet, so there are no margin-level or swap alerts.
+- Alerts are computed after the fact over stored data. An alert that depends on a level (exposure, house loss) is raised each time the level is passed, so a position hovering at 80% raises several.
 - An overflow hedge is opened when a symbol passes its limit but is not closed when the clients' position falls back. The house can then be left holding the hedge alone (USOIL on Thursday in the Monitor screenshot).
 - The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.
 - Detection is scored against behaviour I generated. The rules would need recalibrating on real flow.
