@@ -228,32 +228,45 @@ def faults_by_hour(episodes):
     return fig
 
 
-def quote_window(con, symbol, lp, ts_from, ts_to, pad_s=2.0):
-    """LP asks and the client ask around one episode, with the episode shaded."""
+def quote_window(con, symbol, lp, ts_from, ts_to, pad_s=2.0, price="ask"):
+    """LP quotes and the client quote (ask or bid) around one episode, with the episode shaded."""
     window = "ts BETWEEN ?::TIMESTAMP - to_milliseconds(?) AND ?::TIMESTAMP + to_milliseconds(?)"
     args = [symbol, ts_from, pad_s * 1000, ts_to, pad_s * 1000]
     quotes = con.execute(
-        f"SELECT ts, lp, ask FROM lp_quotes WHERE symbol = ? AND {window} ORDER BY ts", args
+        f"SELECT ts, lp, {price} AS px FROM lp_quotes WHERE symbol = ? AND {window} ORDER BY ts", args
     ).df()
     ticks = con.execute(
-        f"SELECT ts, ask FROM ticks WHERE symbol = ? AND {window} ORDER BY ts", args
+        f"SELECT ts, {price} AS px FROM ticks WHERE symbol = ? AND {window} ORDER BY ts", args
     ).df()
     fig = go.Figure()
     for name, q in quotes.groupby("lp"):
         fig.add_scatter(
-            x=q["ts"], y=q["ask"], name=f"{name} ask", mode="lines+markers",
+            x=q["ts"], y=q["px"], name=f"{name} {price}", mode="lines+markers",
             line=dict(shape="hv", color=LP_COLOURS[name], width=2), marker=dict(size=4),
         )
     fig.add_scatter(
-        x=ticks["ts"], y=ticks["ask"], name="client feed ask (with markup)", mode="lines",
+        x=ticks["ts"], y=ticks["px"], name=f"client feed {price} (with markup)", mode="lines",
         line=dict(shape="hv", color=INK, width=2.5, dash="dot"),
     )
-    fig.add_vrect(x0=ts_from, x1=ts_to, fillcolor=LP_COLOURS[lp], opacity=0.1, line_width=0)
+    fig.add_vrect(x0=ts_from, x1=ts_to, fillcolor=LP_COLOURS.get(lp, NEUTRAL), opacity=0.1, line_width=0)
     digits = con.execute("SELECT digits FROM symbols WHERE symbol = ?", [symbol]).fetchall()[0][0]
     fig.update_layout(
         title=f"{symbol}: {lp} away from the other LPs (shaded)", width=900, height=420,
-        xaxis_title="time (UTC)", yaxis_title="ask price", yaxis_tickformat=f".{digits}f",
+        xaxis_title="time (UTC)", yaxis_title=f"{price} price", yaxis_tickformat=f".{digits}f",
     )
+    return fig
+
+
+def deal_window(con, f, pad_s=3.0):
+    """The quotes around one deal (facts from investigate.facts), with the fill marked."""
+    price = "ask" if f["side"] > 0 else "bid"
+    fig = quote_window(con, f["symbol"], "", f["ts_req"], f["ts_fill"], pad_s, price)
+    fig.add_scatter(
+        x=[f["ts_fill"]], y=[f["price"]], name="the fill", mode="markers",
+        marker=dict(symbol="x", size=14, color=CRITICAL, line=dict(width=2, color=CRITICAL)),
+    )
+    side = "buy" if f["side"] > 0 else "sell"
+    fig.update_layout(title=f"Deal {f['deal_id']}: {side} {f['lots']:g} lots {f['symbol']} and the {price} quotes around it")
     return fig
 
 

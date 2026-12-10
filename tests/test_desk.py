@@ -4,7 +4,7 @@ import shutil
 import pandas as pd
 import pytest
 
-from desklab import alerts, db, report
+from desklab import alerts, db, investigate, report
 
 
 @pytest.fixture(scope="module")
@@ -75,3 +75,30 @@ def test_daily_report(con, world):
     for heading in ("House P&L for the day", "Alerts", "LP execution", "Reconciliation with LPs"):
         assert heading in text
     assert "all match" in text
+
+
+def test_investigator_tells_a_stale_fill_from_a_normal_one(con):
+    pick = lambda where: con.execute(
+        f"""
+        SELECT d.deal_id FROM deals d
+        JOIN truth_deals t USING (deal_id)
+        JOIN symbols s ON s.symbol = d.symbol
+        ASOF JOIN ref_mid r ON r.symbol = d.symbol AND d.ts >= r.ts
+        WHERE {where} ORDER BY d.deal_id LIMIT 1
+        """
+    ).fetchall()[0][0]
+    edge = "d.side * (r.mid - d.price) / (s.pip * s.spread_pips)"
+    stale = investigate.facts(con, pick(f"t.pattern = 'latency_arb' AND {edge} > 1.5"))
+    normal = investigate.facts(con, pick(f"t.pattern = 'retail' AND {edge} BETWEEN -1 AND -0.4"))
+    assert investigate.verdict(stale)[0] == "off-market, in the client's favour"
+    assert "LP3" in stale["lps_away"]
+    assert investigate.verdict(normal)[0] == "on-market"
+    assert "the trade stands" in investigate.render(normal)
+    with pytest.raises(ValueError):
+        investigate.facts(con, -1)
+
+
+def test_investigator_reports_the_lp_on_an_a_book_deal(con):
+    deal = con.execute("SELECT min(deal_id) FROM deals WHERE route <> 'B-book'").fetchall()[0][0]
+    f = investigate.facts(con, deal)
+    assert f["lp_latency_ms"] > 0 and f"A-book, {f['route']} filled" in investigate.render(f)

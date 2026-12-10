@@ -4,7 +4,7 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation and an A/B routing test are built.
+Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation, an A/B routing test and a deal investigator are built.
 
 ## Run
 
@@ -15,6 +15,7 @@ uv run desklab detect --score   # flag accounts from days 1-3, compare with the 
 uv run desklab sql 01           # any check in sql/ by number: exposure against limits
 uv run desklab sql 07           # LP execution quality
 uv run desklab routing          # A/B routing what-if: flag on days 1-3, measure on days 4-5
+uv run desklab investigate --deal 1346    # one deal, for a dispute or complaint
 uv run desklab alerts --date 2026-12-03   # the alerts raised that day
 uv run desklab report --date 2026-12-03   # the daily desk report, as Markdown
 uv run desklab charts           # writes docs/img/*.png
@@ -94,6 +95,52 @@ What the number leaves out: it assumes the clients would have traded the same wa
 
 Overflow hedges: when a symbol's house position passes its limit, the bridge hedges it back to 80% of the limit at the best-priced LP. When the clients' position shrinks and the hedge has pushed the house more than 20% of the limit the other way, the hedge is cut. The week has 18 hedge orders (4 rejected by LP3 and retried elsewhere); `sql/14_hedges.sql` lists them.
 
+## Investigating one deal
+
+`desklab investigate --deal N` answers a dispute or a complaint from one query (`sql/15_deal.sql`): what was requested and when, how it was routed and filled, the client feed and each LP at that moment, and whether the fill was on the market. It ends with a reply for the client.
+
+A normal B-book fill:
+
+```text
+Deal 9415  (order 9416, account 10046, group retail)
+  sell 0.03 lots XAUUSD, entry in, reason client
+  requested  2026-12-01 10:04:14.977  at 4036.29
+  filled     2026-12-01 10:04:14.980  at 4036.29  (3 ms, slippage +0 pips)
+  route      B-book (filled in house at the client feed price)
+Market at the time
+  client feed at the request   4036.29 / 4036.51
+  reference mid at the fill    4036.45   (LP1 4036.45, LP2 4036.48, LP3 4036.32)
+  fill against the mid         -0.66 normal spreads (above zero = in the client's favour)
+Finding: on-market
+  The fill was 0.66 normal spreads from the reference mid, which is the usual spread and markup.
+Reply to the client
+  Your market order to sell 0.03 lots of XAUUSD was received at 10:04:14.977 UTC and filled 3 ms later at 4036.29. At that moment our quote was 4036.29 / 4036.51, so you were filled at the price you asked for. The fill is consistent with the market at the time, so the trade stands.
+```
+
+A fill on a stale quote. LP3 had stopped updating, its old ask was the best ask, and the client feed followed it:
+
+```text
+Deal 1346  (order 1346, account 10265, group retail)
+  buy 0.71 lots EURUSD, entry in, reason client
+  requested  2026-11-30 08:01:26.460  at 1.15958
+  filled     2026-11-30 08:01:26.463  at 1.15958  (3 ms, slippage +0 pips)
+  route      B-book (filled in house at the client feed price)
+Market at the time
+  client feed at the request   1.15953 / 1.15958
+  reference mid at the fill    1.15966   (LP1 1.15966, LP2 1.15966, LP3 1.15944)
+  fill against the mid         +4 normal spreads (above zero = in the client's favour)
+Finding: off-market, in the client's favour
+  The fill was 4.0 normal spreads better than the reference mid: the client dealt on a price that was behind the market (LP3 was 11.0 spreads away).
+Reply to the client
+  Your market order to buy 0.71 lots of EURUSD was received at 08:01:26.460 UTC and filled 3 ms later at 1.15958. At that moment our quote was 1.15953 / 1.15958, so you were filled at the price you asked for. The trade stands.
+Desk action
+  Check the account for latency arbitrage (check 05) and the LP's feed (check 08).
+```
+
+![Quotes around deal 1346](docs/img/deal_1346.png)
+
+The finding is by distance from the reference mid, in normal spreads: more than 0.5 on the client's side is a late price; more than 2.5 on the other side is a bad fill that needs correcting; anything between is on-market. For an A-book deal the output also gives the LP, its latency, any LP that rejected the order first, and the slippage.
+
 ## Alerts, daily report, reconciliation
 
 `desklab build` runs nine alert rules over the week and stores what they raise. Seven are one query each in `sql/alerts/`; two (house loss for the day, newly flagged accounts) call existing checks from `desklab/alerts.py`. Thresholds are in `config.toml`.
@@ -168,6 +215,7 @@ GROUP BY symbol
 | `12_recon.sql` | A-book deals against LP fills: breaks |
 | `13_routing_whatif.sql` | Per account on the test days: client P&L (B-book) against markup (A-book) |
 | `14_hedges.sql` | The house's hedge orders and the hedge position after each |
+| `15_deal.sql` | One deal with its order, route, LP fill and the market at that moment |
 | `alerts/*.sql` | One alert rule each |
 
 ## Market data
@@ -231,6 +279,7 @@ The bridge:
 - LPs show one price and one size each (top of book only), and order size does not affect the fill.
 - Prices run 24 hours a day for five days with no session breaks.
 - Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
+- Stop loss and take profit are checked every 10 seconds, so a stop hit during a fast move is filled further from its level than a real server would fill it.
 - Swaps, margin calls and stop-outs are not applied yet, so there are no margin-level or swap alerts.
 - Alerts are computed after the fact over stored data. An alert that depends on a level (exposure, house loss) is raised each time the level is passed, so a position hovering at 80% raises several.
 - The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.

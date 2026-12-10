@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import alerts, build, charts, config, db, detect, report
+from . import alerts, build, charts, config, db, detect, investigate, report
 
 
 def cmd_build(args):
@@ -64,6 +64,17 @@ def cmd_routing(args):
     print(policies.to_string(index=False, float_format="{:,.0f}".format))
     print()
     print(by_flag.to_string(index=False, float_format="{:,.0f}".format))
+
+
+def cmd_investigate(args):
+    with db.connect(args.db) as con:
+        f = investigate.facts(con, args.deal)
+        print(investigate.render(f))
+        if args.chart:
+            fig = charts.deal_window(con, f)
+            fig.update_layout(margin=dict(l=80, r=30, b=70))
+            fig.write_image(args.chart, scale=2)
+            print(f"\nchart written to {args.chart}")
 
 
 def cmd_alerts(args):
@@ -135,6 +146,11 @@ def main():
 
     p = sub.add_parser("routing", help="A/B routing what-if: flag on the first days, measure on the rest")
     p.set_defaults(func=cmd_routing)
+
+    p = sub.add_parser("investigate", help="look into one deal for a dispute or complaint")
+    p.add_argument("--deal", type=int, required=True, help="deal ticket")
+    p.add_argument("--chart", help="also write the quotes around the deal to this PNG")
+    p.set_defaults(func=cmd_investigate)
 
     p = sub.add_parser("alerts", help="show the alerts stored by build")
     p.add_argument("--date", help="one day, e.g. 2026-12-03; default is every day")
