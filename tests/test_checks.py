@@ -21,8 +21,9 @@ def window(con):
 
 
 def test_every_check_runs(con, window):
-    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b", "14"):
-        assert len(db.run(con, name, **window)) > 0, name
+    extra = {"call": 1.0, "stop_out": 0.5, "symbol": "XAUUSD", "gap_pct": 3}
+    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b", "10", "11b", "14", "16"):
+        assert len(db.run(con, name, **window, **extra)) > 0, name
 
 
 def test_trades_view_matches_deal_profit_on_hedging_accounts(con):

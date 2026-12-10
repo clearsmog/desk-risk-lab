@@ -115,3 +115,75 @@ JOIN symbols s ON s.symbol = t.symbol
 CROSS JOIN (SELECT unnest([1, 5, 30, 60, 300]) AS horizon_s) h
 ASOF JOIN ref_mid r
   ON r.symbol = t.symbol AND t.ts + to_seconds(h.horizon_s) >= r.ts;
+
+-- swaps: the rollover. One row per position for every 22:00 UTC rollover (17:00
+-- New York in winter) it was held through.
+--   swap = points per lot (swap_long or swap_short) x point x contract size x lots x nights
+--   nights is 3 on the symbol's triple-swap weekday (the weekend's interest), else 1.
+-- Below zero is paid by the client. Swap-free accounts get no rows.
+CREATE OR REPLACE TABLE swaps AS
+WITH rollovers AS (
+    SELECT unnest(range(min(ts)::DATE + INTERVAL 22 HOUR, max(ts), INTERVAL 1 DAY)) AS roll_ts FROM deals
+),
+weekdays AS (
+    -- no rollover on Saturday or Sunday; the triple day covers the weekend
+    SELECT roll_ts FROM rollovers WHERE isodow(roll_ts) < 6
+),
+held AS (
+    SELECT ro.roll_ts AS ts, tr.account, tr.position_id, tr.symbol, tr.side, tr.lots, tr.route,
+           CASE WHEN lower(dayname(ro.roll_ts)) = s.swap_3day THEN 3 ELSE 1 END AS nights,
+           CASE WHEN tr.side > 0 THEN s.swap_long ELSE s.swap_short END AS points,
+           s.digits, s.contract_size, s.profit_ccy
+    FROM trades tr
+    JOIN weekdays ro ON tr.ts < ro.roll_ts AND (tr.close_ts IS NULL OR tr.close_ts >= ro.roll_ts)
+    JOIN symbols s ON s.symbol = tr.symbol
+    JOIN accounts a ON a.login = tr.account
+    WHERE NOT a.swap_free
+)
+SELECT h.ts, h.account, h.position_id, h.symbol, h.side, h.lots, h.route, h.nights, h.points,
+       round(to_usd(h.points * power(10, -h.digits) * h.contract_size * h.lots * h.nights,
+                    h.profit_ccy, r.mid), 2) AS swap_usd
+FROM held h
+ASOF JOIN ref_mid r ON r.symbol = h.symbol AND h.ts >= r.ts
+ORDER BY h.ts, h.position_id;
+
+-- account_state(moment, gap_symbol, gap_pct): every account's money at one moment.
+--   equity       = balance + closed P&L + commission + swaps + floating P&L
+--   margin       = USD notional of the open positions x the stricter of the symbol's
+--                  margin rate and 1 / the account's leverage
+--   margin_level = equity / margin (1.0 = 100%)
+-- Open positions are valued at the reference mid, after moving gap_symbol by
+-- gap_pct percent (pass '' and 0 for no move). Both legs of a hedged pair count.
+CREATE OR REPLACE MACRO account_state(moment, gap_symbol, gap_pct) AS TABLE
+WITH price AS (
+    SELECT s.*, r.mid * (1 + CASE WHEN s.symbol = gap_symbol THEN gap_pct / 100.0 ELSE 0 END) AS px
+    FROM symbols s
+    CROSS JOIN (SELECT moment::TIMESTAMP AS at_ts) clock
+    ASOF JOIN ref_mid r ON r.symbol = s.symbol AND clock.at_ts >= r.ts
+),
+t AS (
+    SELECT tr.account,
+           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN tr.pnl_usd ELSE 0 END) AS closed_pnl,
+           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE
+               to_usd(tr.side * (p.px - tr.price) * tr.lots * p.contract_size, p.profit_ccy, p.px) END) AS floating,
+           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE
+               tr.lots * usd_per_lot(p.contract_size, p.profit_ccy, p.px)
+               * greatest(p.margin_rate, 1.0 / a.leverage) END) AS margin,
+           count(*) FILTER (tr.close_ts IS NULL OR tr.close_ts > moment::TIMESTAMP) AS open_positions
+    FROM trades tr
+    JOIN price p ON p.symbol = tr.symbol
+    JOIN accounts a ON a.login = tr.account
+    WHERE tr.ts <= moment::TIMESTAMP
+    GROUP BY tr.account
+),
+c AS (SELECT login AS account, sum(commission) AS commission FROM deals WHERE ts <= moment::TIMESTAMP GROUP BY login),
+w AS (SELECT account, sum(swap_usd) AS swap FROM swaps WHERE ts <= moment::TIMESTAMP GROUP BY account)
+SELECT a.login AS account, a.grp, a.leverage, a.balance, t.open_positions,
+       round(a.balance + t.closed_pnl + coalesce(c.commission, 0) + coalesce(w.swap, 0) + t.floating, 2) AS equity,
+       round(t.margin, 2) AS margin,
+       round((a.balance + t.closed_pnl + coalesce(c.commission, 0) + coalesce(w.swap, 0) + t.floating)
+             / nullif(t.margin, 0), 3) AS margin_level
+FROM accounts a
+JOIN t ON t.account = a.login
+LEFT JOIN c ON c.account = a.login
+LEFT JOIN w ON w.account = a.login;

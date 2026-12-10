@@ -4,7 +4,7 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation, an A/B routing test and a deal investigator are built.
+Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation, an A/B routing test, a deal investigator, and the rollover, margin and gap checks are built.
 
 ## Run
 
@@ -16,6 +16,8 @@ uv run desklab sql 01           # any check in sql/ by number: exposure against 
 uv run desklab sql 07           # LP execution quality
 uv run desklab routing          # A/B routing what-if: flag on days 1-3, measure on days 4-5
 uv run desklab investigate --deal 1346    # one deal, for a dispute or complaint
+uv run desklab sql 10 --as-of "2026-12-04 13:31"    # margin levels just after Friday's release
+uv run desklab sql 16 --symbol XAUUSD --gap-pct 3  # gap scenario
 uv run desklab alerts --date 2026-12-03   # the alerts raised that day
 uv run desklab report --date 2026-12-03   # the daily desk report, as Markdown
 uv run desklab charts           # writes docs/img/*.png
@@ -141,6 +143,32 @@ Desk action
 
 The finding is by distance from the reference mid, in normal spreads: more than 0.5 on the client's side is a late price; more than 2.5 on the other side is a bad fill that needs correcting; anything between is on-market. For an A-book deal the output also gives the LP, its latency, any LP that rejected the order first, and the slippage.
 
+## Rollover, margin and a gap scenario
+
+**Rollover.** At 22:00 UTC (17:00 New York in winter) every open position is charged or paid swap: points per lot from the symbol table x point x contract size x lots, three nights on the symbol's triple-swap weekday (Wednesday for FX, metals and oil, Friday for the index here). Swap-free accounts are skipped. A test holds 2 lots of EURUSD long at -6.5 points from Monday to the next Monday: -13 USD a night, 1 + 1 + 3 + 1 + 1 = 7 nights, -91 USD.
+
+| Rollover | Nights (FX / index) | Positions | Client swap (USD) |
+|---|---|---|---|
+| Mon | 1 / 1 | 59 | -113 |
+| Tue | 1 / 1 | 67 | 12 |
+| Wed | 3 / 1 | 76 | -523 |
+| Thu | 1 / 1 | 77 | -210 |
+| Fri | 1 / 3 | 62 | -11 |
+
+Over the week 174 accounts were charged a net 845 USD, 479 of it on B-book positions, which the house keeps. `sql/11_swap_check.sql` compares every charge with the symbol table and reports a swap-free account that was charged, a missed triple night, or a wrong amount. It finds none here; the test plants one of each of the first two.
+
+**Margin level.** `sql/10_margin_level.sql` gives each account's equity (balance, closed P&L, commission, swaps, floating P&L), margin and margin level at any moment. Under 100% is a margin call, under 50% a stop-out. One minute after Friday's release, account 10198 (retail, balance 1,350) has equity of -103. At the end of the week one account is under the stop-out level, 10083 with equity of -1,309. The simulator does not close them, so the check shows what a stop-out would have prevented.
+
+**Gap scenario.** `sql/16_gap_scenario.sql` moves one symbol by a given percentage with no trading in between. Gold at the end of the week, house short 13.27 lots:
+
+| Gold gap | Price | House P&L (USD) | Accounts under stop-out | Negative equity (USD) |
+|---|---|---|---|---|
+| -3% | 3,899.39 | +160,036 | 7 | 85,062 |
+| none | 4,019.98 | 0 | 1 | 1,309 |
+| +3% | 4,140.58 | -160,036 | 4 | 4,802 |
+
+The house loses 160,036 if gold gaps up. If it gaps down the house gains the same on paper, but 85,062 of client equity is below zero, and a broker that resets negative balances does not collect it.
+
 ## Alerts, daily report, reconciliation
 
 `desklab build` runs nine alert rules over the week and stores what they raise. Seven are one query each in `sql/alerts/`; two (house loss for the day, newly flagged accounts) call existing checks from `desklab/alerts.py`. Thresholds are in `config.toml`.
@@ -212,10 +240,14 @@ GROUP BY symbol
 | `08_feed_quality.sql` | LP feed faults: frozen quotes and off-market prices |
 | `08b_spread_by_hour.sql` | Client spread by symbol and hour |
 | `09_flags.sql` | One flag per account from checks 03 to 06 |
+| `10_margin_level.sql` | Equity, margin and margin level per account; margin call and stop-out candidates |
+| `11_swap_check.sql` | Swap charges that disagree with the symbol table |
+| `11b_swap_by_day.sql` | Swap by rollover and symbol |
 | `12_recon.sql` | A-book deals against LP fills: breaks |
 | `13_routing_whatif.sql` | Per account on the test days: client P&L (B-book) against markup (A-book) |
 | `14_hedges.sql` | The house's hedge orders and the hedge position after each |
 | `15_deal.sql` | One deal with its order, route, LP fill and the market at that moment |
+| `16_gap_scenario.sql` | House P&L and client negative equity if one symbol gaps |
 | `alerts/*.sql` | One alert rule each |
 
 ## Market data
@@ -248,6 +280,7 @@ The chart shows one such episode at a news release. The market rises 25 pips; LP
 | `orders` | 36,499 | Every order request, filled or rejected, with the requested price and both timestamps |
 | `deals` | 36,489 | One per filled order: entry `in` / `out` / `inout`, position id, price, profit, route |
 | `lp_fills` | 5,447 | Every order sent to an LP (client A-book orders and house hedges): latency, status, quoted and filled price |
+| `swaps` | 341 | One row per position per 22:00 rollover it was held through: nights, points, swap in USD. Built by `sql/00_views.sql` |
 | `truth_accounts`, `truth_deals` | 286 / 18,278 | The archetype behind each account and each opening deal. Used only for scoring |
 
 Orders, deals and positions follow MetaTrader 5: each filled order produces one deal; a deal opens (`in`), closes (`out`) or reverses (`inout`) a position; the position id is the ticket of the opening order. Hedging accounts hold one position per trade. Netting accounts hold one position per symbol, and an order larger than the opposite position reverses it.
@@ -278,9 +311,8 @@ The bridge:
 - Symbols move independently of each other apart from the shared news times.
 - LPs show one price and one size each (top of book only), and order size does not affect the fill.
 - Prices run 24 hours a day for five days with no session breaks.
-- Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
-- Stop loss and take profit are checked every 10 seconds, so a stop hit during a fast move is filled further from its level than a real server would fill it.
-- Swaps, margin calls and stop-outs are not applied yet, so there are no margin-level or swap alerts.
+- Stop-loss and take-profit levels are checked every 10 seconds, not on every tick, so a stop hit during a fast move is filled further from its level than a real server would fill it.
+- Swaps are computed after the simulation (`swaps` table) and are in account equity, but not in the house P&L of check 02 or in `deals.swap`. Margin calls and stop-outs are reported, not enforced, and there is no margin alert rule. Margin counts both legs of a hedged pair, and open positions are valued at the mid.
 - Alerts are computed after the fact over stored data. An alert that depends on a level (exposure, house loss) is raised each time the level is passed, so a position hovering at 80% raises several.
 - The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.
 - Detection is scored against behaviour I generated. The rules would need recalibrating on real flow.

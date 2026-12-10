@@ -61,6 +61,9 @@ def build(con, cfg, date):
     lp = db.run(con, "07", from_ts=day, to_ts=end).query("symbol == 'ALL'").drop(columns="symbol")
     faults = db.run(con, "08", from_ts=day, to_ts=end)
     breaks = db.run(con, "12", from_ts=day, to_ts=end)
+    margin = db.run(con, "10", as_of=end, **cfg["margin"]).query("status != 'ok'")
+    swaps = db.run(con, "11b", from_ts=day, to_ts=end)
+    swap_errors = db.run(con, "11", from_ts=day, to_ts=end)
     a_deals = con.execute(
         "SELECT count(*) FROM deals WHERE route <> 'B-book' AND ts >= ? AND ts < ?", [day, end]
     ).fetchall()[0][0]
@@ -92,6 +95,11 @@ def build(con, cfg, date):
         table(lp, {"reject_rate": 3, "slippage_spreads": 3, "share_worse": 3, "share_better": 3, "eff_spread_spreads": 2}),
         "## LP feed faults (check 08)",
         table(faults.groupby(["lp", "kind"]).size().rename("episodes").reset_index()) if len(faults) else "None found.",
+        "## Margin at the end of the day (check 10)",
+        table(margin, {"margin_level": 2}) if len(margin) else "No account is on margin call or under the stop-out level.",
+        "## Swaps charged at the 22:00 rollover (checks 11, 11b)",
+        (table(swaps.assign(ts=swaps["ts"].dt.strftime("%a %H:%M")), {"lots": 2}) if len(swaps) else "No rollover.")
+        + f"\n\nSwap check against the symbol table: {'no errors' if swap_errors.empty else f'{len(swap_errors)} errors'}.",
         "## Reconciliation with LPs (check 12)",
         f"{a_deals:,} A-book deals compared with LP fills: "
         + ("all match." if breaks.empty else f"{len(breaks)} breaks.\n\n" + table(breaks, {"our_lots": 2, "lp_lots": 2})),

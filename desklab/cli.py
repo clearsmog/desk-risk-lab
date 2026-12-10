@@ -28,9 +28,11 @@ def train_window(cfg):
 
 
 def cmd_sql(args):
+    cfg = config.load(args.config)
     with db.connect(args.db) as con:
         first, last = db.period(con)
-        params = {"as_of": args.as_of or last, "from_ts": args.from_ts or first, "to_ts": args.to_ts or last}
+        params = {"as_of": args.as_of or last, "from_ts": args.from_ts or first, "to_ts": args.to_ts or last,
+                  "symbol": args.symbol, "gap_pct": args.gap_pct, **cfg["margin"]}
         print(db.run(con, args.name, **params).head(args.rows).to_string(index=False))
 
 
@@ -135,6 +137,8 @@ def main():
     p.add_argument("--as-of", help="for snapshot checks; default is the end of the data")
     p.add_argument("--from-ts", help="for period checks; default is the start of the data")
     p.add_argument("--to-ts", help="for period checks; default is the end of the data")
+    p.add_argument("--symbol", default="XAUUSD", help="for the gap scenario (check 16)")
+    p.add_argument("--gap-pct", type=float, default=3.0, help="for the gap scenario: size of the move in percent")
     p.add_argument("--rows", type=int, default=40, help="rows to print")
     p.set_defaults(func=cmd_sql)
 

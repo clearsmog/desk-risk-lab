@@ -238,6 +238,11 @@ n_symbols = 3
 hold_s = 900
 hold_sigma = 1.0
 
+# Margin level (equity / margin) at which an account is on margin call or is stopped out.
+[margin]
+call = 1.0
+stop_out = 0.5
+
 # Detection. Flags are computed on the first train_days and judged on the rest.
 [detect]
 train_days = 3
