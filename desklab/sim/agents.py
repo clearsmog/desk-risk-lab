@@ -22,6 +22,8 @@ def make_accounts(cfg, rng):
     """Return (accounts, truth_accounts). The archetype is kept only in the truth table."""
     accounts, truth = [], []
     login = 10001
+    ib_names = list(cfg["ibs"])
+    ib_share = np.array(list(cfg["ibs"].values()))
     for archetype, a in cfg["agents"].items():
         names = list(a["groups"])
         share = np.array(list(a["groups"].values()))
@@ -32,6 +34,7 @@ def make_accounts(cfg, rng):
                     "login": login, "grp": grp, "leverage": g["leverage"],
                     "balance": round(a["balance"] * rng.lognormal(0, 0.6), 2),
                     "swap_free": g["swap_free"], "margin_mode": g["margin_mode"],
+                    "ib": a.get("ib") or str(rng.choice(ib_names, p=ib_share / ib_share.sum())),
                 }
             )
             truth.append({"login": login, "archetype": archetype})
@@ -65,33 +68,33 @@ def intents(ts, symbol, side, lots, close_ts, pattern):
     df["close_reason"] = "client"
     df["close_level"] = np.nan
     df["pattern"] = pattern
+    df["partner"] = 0          # login of the other account of a hedge pair, else 0
     return df
 
 
 def apply_stops(cfg, df, a, ticks):
     """Close a trade early if its stop-loss or take-profit is reached before the planned close.
 
-    Levels are checked against the client feed every 10 seconds, not on every tick.
+    Levels are checked on every tick of the client feed. The order is then filled at
+    that tick's price, which after a jump can be well past the level.
     """
-    grid = np.arange(market.start_ms(cfg), end_ms(cfg), 10_000)
     for symbol, trades in df.groupby("symbol"):
-        sym = cfg["symbols"][symbol]
-        grid_bid, grid_ask = ticks[symbol].at(grid)
-        bid, ask = ticks[symbol].at(trades["ts"].to_numpy())
+        sym, feed = cfg["symbols"][symbol], ticks[symbol]
+        bid, ask = feed.at(trades["ts"].to_numpy())
         for row, b, k in zip(trades.itertuples(), bid, ask):
             entry = k if row.side > 0 else b
             sl = round(entry - row.side * a["sl_vol"] * sym["daily_vol"] * entry, sym["digits"])
             tp = round(entry + row.side * a["tp_vol"] * sym["daily_vol"] * entry, sym["digits"])
-            i0 = np.searchsorted(grid, row.ts, side="right")
-            i1 = np.searchsorted(grid, row.close_ts) if row.close_ts != NO_CLOSE else len(grid)
+            i0 = np.searchsorted(feed.ts, row.ts, side="right")
+            i1 = np.searchsorted(feed.ts, row.close_ts) if row.close_ts != NO_CLOSE else len(feed.ts)
             # a long is closed by selling at the bid, a short by buying at the ask
-            exit_px = (grid_bid if row.side > 0 else grid_ask)[i0:i1]
+            exit_px = (feed.bid if row.side > 0 else feed.ask)[i0:i1]
             hit_sl = (exit_px - sl) * row.side <= 0
             hit_tp = (exit_px - tp) * row.side >= 0
             hit = hit_sl | hit_tp
             if hit.any():
                 j = int(np.argmax(hit))
-                df.at[row.Index, "close_ts"] = grid[i0 + j]
+                df.at[row.Index, "close_ts"] = feed.ts[i0 + j]
                 df.at[row.Index, "close_reason"] = "sl" if hit_sl[j] else "tp"
                 df.at[row.Index, "close_level"] = sl if hit_sl[j] else tp
     return df
@@ -198,9 +201,36 @@ def swap_carry(cfg, a, rng):
     return intents(np.sort(ts), symbol, side, draw_lots(rng, a["lot_median"], n), NO_CLOSE, "carry")
 
 
-def make_intents(cfg, truth_accounts, ticks, lps, rng):
+def hedge_pair(cfg, a, ticks, rng, balance, leverage):
+    """One account of a pair: a position before each release, sized to use most of the margin.
+
+    balance is the smaller of the two accounts' balances. mirror() gives the other account.
+    """
+    out = []
+    for symbol in a["symbols"]:
+        sym = cfg["symbols"][symbol]
+        for step, _ in market.news_steps(cfg):
+            release = market.start_ms(cfg) + step * market.STEP_MS
+            ts = release - int(rng.uniform(*a["lead_s"]) * 1000)
+            lot_usd = sym["contract_size"] * ticks[symbol].mid(ts)
+            lots = max(0.01, round(a["margin_used"] * balance * leverage / lot_usd, 2))
+            close = release + int(rng.uniform(*a["hold_s"]) * 1000)
+            out.append(intents([ts], symbol, int(rng.choice([-1, 1])), [lots], close, "hedge_pair"))
+    return pd.concat(out)
+
+
+def mirror(df, a, rng):
+    """The partner's side of a hedge pair: the opposite position, a moment later."""
+    delay = rng.integers(*a["partner_delay_ms"], len(df))
+    return df.assign(side=-df["side"], ts=df["ts"] + delay, close_ts=df["close_ts"] + delay)
+
+
+def make_intents(cfg, accounts, truth_accounts, ticks, lps, rng):
     """All trade intents of all accounts, in time order."""
     out = []
+    balance = accounts.set_index("login")["balance"]
+    leverage = accounts.set_index("login")["leverage"]
+    waiting = None      # the second half of a hedge pair, for the next login
     for login, archetype in truth_accounts.itertuples(index=False):
         a = cfg["agents"][archetype]
         if a["style"] == "random":
@@ -215,6 +245,13 @@ def make_intents(cfg, truth_accounts, ticks, lps, rng):
             df = informed(cfg, a, ticks, rng)
         elif a["style"] == "carry":
             df = swap_carry(cfg, a, rng)
+        elif a["style"] == "hedge_pair":
+            if waiting is None:
+                smaller = min(balance[login], balance[login + 1])
+                df = hedge_pair(cfg, a, ticks, rng, smaller, leverage[login]).assign(partner=login + 1)
+                waiting = mirror(df, a, rng).assign(partner=login)
+            else:
+                df, waiting = waiting, None
         out.append(df.assign(login=login))
     df = pd.concat(out, ignore_index=True)
     end = end_ms(cfg)

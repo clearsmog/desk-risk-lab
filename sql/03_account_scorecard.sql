@@ -18,11 +18,11 @@ WITH t AS (
     JOIN symbols s USING (symbol)
     WHERE tr.ts >= $from_ts::TIMESTAMP AND tr.ts < $to_ts::TIMESTAMP
 )
-SELECT t.account, a.grp, a.swap_free,
+SELECT t.account, a.grp, a.ib, a.swap_free,
        count(*) AS n_trades,
        count(*) FILTER (closed) AS n_closed,
        round(sum(lots), 2) AS lots,
-       round(sum(pnl_usd) FILTER (closed)) AS pnl_usd,
+       coalesce(round(sum(pnl_usd) FILTER (closed)), 0) AS pnl_usd,
        round(avg((pnl_usd > 0)::INT) FILTER (closed), 3) AS win_rate,
        round(median(hold_s) FILTER (closed), 1) AS median_hold_s,
        round(avg((hold_s < 10)::INT) FILTER (closed), 3) AS share_under_10s,
@@ -32,5 +32,5 @@ SELECT t.account, a.grp, a.swap_free,
        round(-sum(least(swap_per_night, 0) * rollovers)) AS swap_avoided_usd
 FROM t
 JOIN accounts a ON a.login = t.account
-GROUP BY t.account, a.grp, a.swap_free
+GROUP BY t.account, a.grp, a.ib, a.swap_free
 ORDER BY pnl_usd DESC NULLS LAST;

@@ -35,6 +35,7 @@ def world(cfg, tmp_path_factory):
     } | {
         name: pd.read_parquet(root / "data" / f"{name}.parquet")
         for name in ("symbols", "news_events", "truth_feed", "accounts", "orders", "deals",
-                     "lp_fills", "truth_accounts", "truth_deals")
+                     "lp_fills", "truth_accounts", "truth_deals",
+                     "margin_events", "balance_ops", "margin_tiers")
     }
     return {"cfg": cfg, "data": root / "data", "db": root / "desk.duckdb", "counts": counts, **tables}

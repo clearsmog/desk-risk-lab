@@ -32,8 +32,14 @@ def cmd_sql(args):
     with db.connect(args.db) as con:
         first, last = db.period(con)
         params = {"as_of": args.as_of or last, "from_ts": args.from_ts or first, "to_ts": args.to_ts or last,
-                  "symbol": args.symbol, "gap_pct": args.gap_pct, **cfg["margin"]}
-        print(db.run(con, args.name, **params).head(args.rows).to_string(index=False))
+                  "symbol": args.symbol, "gap_pct": args.gap_pct, **cfg["margin"], **cfg["flags"], **cfg["routing"]}
+        if "flagged" in db.sql_text(args.name):
+            # checks 03c and 13 read the flags of the same period
+            flagged = detect.flags(con, cfg, params["from_ts"], params["to_ts"])
+            out = detect.with_flags(con, flagged, args.name, **params)
+        else:
+            out = db.run(con, args.name, **params)
+        print(out.head(args.rows).to_string(index=False))
 
 
 def cmd_detect(args):
@@ -107,7 +113,7 @@ def cmd_charts(args):
     with db.connect(args.db) as con:
         flagged = detect.flags(con, cfg, start, end)
         figures = {
-            "stale_episode": charts.stale_episode(con),
+            "stale_episode": charts.stale_episode(con, "XAUUSD"),
             "markout_curves": charts.markout_curves(con, flagged, start, end),
         }
     for name, fig in figures.items():

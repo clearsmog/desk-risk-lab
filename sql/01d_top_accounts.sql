@@ -9,7 +9,7 @@ WITH per_account AS (
     GROUP BY symbol, login
     HAVING abs(sum(side * lots)) > 0.001
 )
-SELECT p.symbol, p.account, a.grp, round(p.net_lots, 2) AS net_lots,
+SELECT p.symbol, p.account, a.grp, a.ib, round(p.net_lots, 2) AS net_lots,
        round(p.net_lots / nullif(sum(p.net_lots) OVER (PARTITION BY p.symbol), 0), 2) AS share
 FROM per_account p
 JOIN accounts a ON a.login = p.account

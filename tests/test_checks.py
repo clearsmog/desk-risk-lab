@@ -20,9 +20,10 @@ def window(con):
     return {"from_ts": first, "to_ts": last, "as_of": last, "account": account}
 
 
-def test_every_check_runs(con, window):
-    extra = {"call": 1.0, "stop_out": 0.5, "symbol": "XAUUSD", "gap_pct": 3}
-    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b", "10", "11b", "14", "16"):
+def test_every_check_runs(con, world, window):
+    extra = {"call": 1.0, "stop_out": 0.5, "symbol": "XAUUSD", "gap_pct": 3, **world["cfg"]["flags"]}
+    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "03d", "04", "04b", "05", "06", "07", "07b", "07c",
+                 "08", "08b", "10", "10b", "10c", "11b", "14", "16"):
         assert len(db.run(con, name, **window, **extra)) > 0, name
 
 
@@ -185,6 +186,9 @@ def test_routing_policies_add_up(con, world, window):
     by_rule = p.loc["A-book the flagged accounts", "house_pnl_usd"]
     assert np.isclose(by_rule - p.loc["all B-book", "house_pnl_usd"], (moved["client_pnl_usd"] + moved["markup_usd"]).sum())
     assert (accounts["markup_usd"] >= 0).all() and by_flag["accounts"].sum() == len(accounts)
+    wider = p[p.index.str.contains("wider")]["house_pnl_usd"].iloc[0]
+    assert np.isclose(wider - p.loc["all B-book", "house_pnl_usd"], moved["widen_usd"].sum())
+    assert (accounts["widen_usd"] >= 0).all() and accounts["widen_usd"].sum() > 0
     # only B-book accounts are in the comparison
     inst = set(world["accounts"].query("grp == 'inst'")["login"])
     assert not inst & set(accounts["account"])

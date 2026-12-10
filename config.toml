@@ -135,6 +135,15 @@ leverage = 100
 swap_free = false
 commission_per_lot = 3.0  # USD per lot per side
 
+# Introducing brokers: the share of accounts each one brings. "direct" has no IB.
+# An archetype can name its IB with ib = "..."; otherwise the account draws one from here.
+[ibs]
+direct = 0.35
+IB-101 = 0.25
+IB-102 = 0.20
+IB-103 = 0.12
+IB-104 = 0.08
+
 # Client archetypes. These labels are written only to truth_accounts.
 # groups: share of the archetype's accounts placed in each group. balance, lot_median: medians.
 # hold_s: median planned holding time. sl_vol / tp_vol: stop-loss and take-profit distance
@@ -181,6 +190,7 @@ lookback_s = 5
 [agents.latency_arb]
 style = "latency"
 count = 5
+ib = "IB-103"             # one IB brought all five
 groups = { retail = 0.6, pro = 0.4 }
 balance = 15000
 lot_median = 1.5
@@ -227,9 +237,26 @@ lot_median = 4.0
 positions = 3
 symbols = ["XAUUSD", "EURUSD"]
 
+# Two people, two accounts each pair: opposite positions of the same size in the same
+# symbol, opened minutes before a release with most of the margin in use. One account
+# is stopped out, at worst below zero (which the broker resets); the other keeps the gain.
+# The pair stops once one of its accounts has been stopped out.
+[agents.hedge_pair]
+style = "hedge_pair"
+count = 6                 # three pairs; logins next to each other are partners
+ib = "IB-104"
+groups = { retail = 1.0 }
+balance = 3000
+symbols = ["XAUUSD"]
+margin_used = 0.5         # share of the maximum position the smaller balance allows
+lead_s = [300, 1800]      # opens this long before the release
+hold_s = [60, 300]        # the survivor closes this long after it
+partner_delay_ms = [500, 3000]
+
 [agents.institutional]
 style = "random"
 count = 10
+ib = "direct"
 groups = { inst = 1.0 }
 balance = 500000
 trades_per_day = 40
@@ -239,9 +266,20 @@ hold_s = 900
 hold_sigma = 1.0
 
 # Margin level (equity / margin) at which an account is on margin call or is stopped out.
+# The server checks every account once a second and closes positions, largest loss
+# first, until the level is back above stop_out.
 [margin]
 call = 1.0
 stop_out = 0.5
+
+# Leverage by position size: [up to this many lots, leverage] per asset class, applied to
+# an account's total open lots in one symbol. The first 5 lots of gold need margin at
+# 1:500, the next 10 at 1:200, and so on. The account's own leverage caps every tier.
+[margin_tiers]
+metal = [[5, 500], [15, 200], [30, 100], [100000, 50]]
+fx = [[15, 500], [40, 200], [70, 100], [100000, 50]]
+commodity = [[10, 100], [30, 50], [100000, 25]]
+index = [[10, 100], [30, 50], [100000, 25]]
 
 # Detection. Flags are computed on the first train_days and judged on the rest.
 [detect]
@@ -256,8 +294,17 @@ news_min_trades = 5        # news: trades opened in a news window
 news_share_lots = 0.5      # news: share of volume opened in a news window
 swap_min_rollovers = 3     # swap abuse: nights a position was carried
 swap_min_usd = 500         # swap abuse: swap a normal account would have paid
+linked_window_s = 5        # linked accounts: opposite orders this close in time
+linked_lots_tol = 0.1      # ... and this close in size (share of the larger)
+linked_min_matches = 2     # ... at least this many times
+linked_min_share = 0.5     # ... and at least this share of the quieter account's trades
 scalp_min_trades = 50
 scalp_median_hold_s = 60
+
+# Routing what-if (check 13): the extra spread a flagged account is quoted under the
+# "widen" policy, in normal spreads per round trip.
+[routing]
+widen_spreads = 2.0
 
 # Alerts. Each rule is sql/alerts/<name>.sql (two are in desklab/alerts.py).
 # A value at or above warn raises a warning; at or above breach, a breach.
@@ -289,6 +336,10 @@ breach = 0.25
 min_orders = 20
 warn = 300
 breach = 500
+
+[alerts.margin]            # 1 - margin level: 0 is a margin call (100%), 0.5 a stop-out (50%)
+warn = 0.0
+breach = 0.5
 
 [alerts.off_market_fill]   # normal spreads a fill was on the client's side of the mid
 warn = 4

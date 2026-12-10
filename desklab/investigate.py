@@ -50,6 +50,13 @@ def reply(f, label):
     p = lambda x: f"{x:.{int(f['digits'])}f}"
     side = "buy" if f["side"] > 0 else "sell"
     what = {"client": "market order", "sl": "stop loss", "tp": "take profit"}.get(f["reason"], f["reason"])
+    if f["reason"] == "so":
+        return (
+            f"Your position of {f['lots']:g} lots of {f['symbol']} was closed by the system at {clock(f['ts_req'])} UTC "
+            f"at {p(f['price'])}, because your account's margin level had fallen below the stop-out level. At that moment "
+            f"our quote was {p(f['feed_bid'])} / {p(f['feed_ask'])}. When the level is reached, positions are closed at the "
+            f"price then available, the largest loss first. The close is consistent with the market at the time and stands."
+        )
     opening = (
         f"Your {what} to {side} {f['lots']:g} lots of {f['symbol']} was "
         f"{'received' if f['reason'] == 'client' else 'triggered'} at {clock(f['ts_req'])} UTC "

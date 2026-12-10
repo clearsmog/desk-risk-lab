@@ -148,9 +148,11 @@ ASOF JOIN ref_mid r ON r.symbol = h.symbol AND h.ts >= r.ts
 ORDER BY h.ts, h.position_id;
 
 -- account_state(moment, gap_symbol, gap_pct): every account's money at one moment.
---   equity       = balance + closed P&L + commission + swaps + floating P&L
---   margin       = USD notional of the open positions x the stricter of the symbol's
---                  margin rate and 1 / the account's leverage
+--   equity       = balance + closed P&L + commission + swaps + balance resets + floating P&L
+--   margin       = per symbol, the account's open lots x the USD notional of one lot x a
+--                  margin rate that rises with size: each tier of margin_tiers covers the
+--                  lots between from_lots and to_lots at 1 / its leverage. The symbol's
+--                  margin rate and 1 / the account's leverage are floors on every tier.
 --   margin_level = equity / margin (1.0 = 100%)
 -- Open positions are valued at the reference mid, after moving gap_symbol by
 -- gap_pct percent (pass '' and 0 for no move). Both legs of a hedged pair count.
@@ -161,29 +163,51 @@ WITH price AS (
     CROSS JOIN (SELECT moment::TIMESTAMP AS at_ts) clock
     ASOF JOIN ref_mid r ON r.symbol = s.symbol AND clock.at_ts >= r.ts
 ),
-t AS (
-    SELECT tr.account,
+pos AS (
+    -- one row per account and symbol
+    SELECT tr.account, tr.symbol,
            sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN tr.pnl_usd ELSE 0 END) AS closed_pnl,
            sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE
                to_usd(tr.side * (p.px - tr.price) * tr.lots * p.contract_size, p.profit_ccy, p.px) END) AS floating,
-           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE
-               tr.lots * usd_per_lot(p.contract_size, p.profit_ccy, p.px)
-               * greatest(p.margin_rate, 1.0 / a.leverage) END) AS margin,
+           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE tr.lots END) AS open_lots,
+           sum(CASE WHEN tr.close_ts <= moment::TIMESTAMP THEN 0 ELSE tr.side * tr.lots END) AS net_lots,
            count(*) FILTER (tr.close_ts IS NULL OR tr.close_ts > moment::TIMESTAMP) AS open_positions
     FROM trades tr
     JOIN price p ON p.symbol = tr.symbol
-    JOIN accounts a ON a.login = tr.account
     WHERE tr.ts <= moment::TIMESTAMP
-    GROUP BY tr.account
+    GROUP BY tr.account, tr.symbol
+),
+m AS (
+    SELECT pos.account,
+           sum(greatest(0, least(pos.open_lots, mt.to_lots) - mt.from_lots)
+               * usd_per_lot(p.contract_size, p.profit_ccy, p.px)
+               * greatest(p.margin_rate, 1.0 / a.leverage, 1.0 / mt.leverage)) AS margin
+    FROM pos
+    JOIN price p ON p.symbol = pos.symbol
+    JOIN accounts a ON a.login = pos.account
+    JOIN margin_tiers mt ON mt.asset_class = p.asset_class
+    GROUP BY pos.account
+),
+t AS (
+    SELECT account, sum(closed_pnl) AS closed_pnl, sum(floating) AS floating,
+           sum(open_positions) AS open_positions
+    FROM pos GROUP BY account
 ),
 c AS (SELECT login AS account, sum(commission) AS commission FROM deals WHERE ts <= moment::TIMESTAMP GROUP BY login),
-w AS (SELECT account, sum(swap_usd) AS swap FROM swaps WHERE ts <= moment::TIMESTAMP GROUP BY account)
-SELECT a.login AS account, a.grp, a.leverage, a.balance, t.open_positions,
-       round(a.balance + t.closed_pnl + coalesce(c.commission, 0) + coalesce(w.swap, 0) + t.floating, 2) AS equity,
-       round(t.margin, 2) AS margin,
-       round((a.balance + t.closed_pnl + coalesce(c.commission, 0) + coalesce(w.swap, 0) + t.floating)
-             / nullif(t.margin, 0), 3) AS margin_level
-FROM accounts a
-JOIN t ON t.account = a.login
-LEFT JOIN c ON c.account = a.login
-LEFT JOIN w ON w.account = a.login;
+w AS (SELECT account, sum(swap_usd) AS swap FROM swaps WHERE ts <= moment::TIMESTAMP GROUP BY account),
+b AS (SELECT login AS account, sum(amount_usd) AS reset FROM balance_ops WHERE ts <= moment::TIMESTAMP GROUP BY login),
+e AS (
+    SELECT a.login AS account, a.grp, a.ib, a.leverage, a.balance, t.open_positions, m.margin,
+           a.balance + t.closed_pnl + coalesce(c.commission, 0) + coalesce(w.swap, 0)
+               + coalesce(b.reset, 0) + t.floating AS equity
+    FROM accounts a
+    JOIN t ON t.account = a.login
+    JOIN m ON m.account = a.login
+    LEFT JOIN c ON c.account = a.login
+    LEFT JOIN w ON w.account = a.login
+    LEFT JOIN b ON b.account = a.login
+)
+SELECT account, grp, ib, leverage, balance, open_positions,
+       round(equity, 2) AS equity, round(margin, 2) AS margin,
+       round(equity / nullif(margin, 0), 3) AS margin_level
+FROM e;

@@ -11,19 +11,28 @@ EXPECTED = {
     "informed": "informed",
     "swap_carry": "swap_abuse",
     "scalper": "scalping_watch",
+    "hedge_pair": "linked_hedge",
 }
-TOXIC = ["latency_arb", "news", "informed", "swap_abuse"]
+TOXIC = ["latency_arb", "news", "informed", "swap_abuse", "linked_hedge"]
 
 
 def flags(con, cfg, from_ts, to_ts):
-    """Run checks 03 to 06 for the period, then the flag rules on their results."""
+    """Run checks 03 to 06 and 17 for the period, then the flag rules on their results."""
     window = {"from_ts": from_ts, "to_ts": to_ts}
-    inputs = {"scorecard": "03", "markout": "04", "stale": "05", "news": "06"}
+    inputs = {"scorecard": "03", "markout": "04", "stale": "05", "news": "06", "linked": "17"}
     for table, check in inputs.items():
-        con.register(table, db.run(con, check, **window))
+        con.register(table, db.run(con, check, **window, **cfg["flags"]))
     out = db.run(con, "09", **cfg["flags"])
     for table in inputs:
         con.unregister(table)
+    return out
+
+
+def with_flags(con, flagged, check, **params):
+    """Run a check that reads the flags (03c, 13) with them registered as the table flagged."""
+    con.register("flagged", flagged[["account", "flag"]])
+    out = db.run(con, check, **params)
+    con.unregister("flagged")
     return out
 
 
@@ -49,15 +58,16 @@ def routing(con, cfg, train, test):
 
     Returns (per account, per flag, per policy). House P&L per policy:
     all B-book = minus every client's P&L; all A-book = markup on every trade;
-    by flag = A-book for accounts flagged latency_arb, news or informed, B-book for the rest.
+    by flag = A-book for accounts flagged latency_arb, news or informed, B-book for the rest;
+    widen = everyone on the B-book, the same flagged accounts quoted a wider spread.
     """
     flagged = flags(con, cfg, *train)
-    con.register("flagged", flagged[["account", "flag"]])
-    accounts = db.run(con, "13", from_ts=test[0], to_ts=test[1])
-    con.unregister("flagged")
+    wider = cfg["routing"]["widen_spreads"]
+    accounts = with_flags(con, flagged, "13", from_ts=test[0], to_ts=test[1], widen_spreads=wider)
     by_flag = accounts.groupby(["flag", "to_a_book"], as_index=False).agg(
         accounts=("account", "count"), trades=("trades", "sum"),
         client_pnl_usd=("client_pnl_usd", "sum"), markup_usd=("markup_usd", "sum"),
+        widen_usd=("widen_usd", "sum"),
     ).sort_values("client_pnl_usd", ascending=False)
     a = accounts["to_a_book"]
     kept, passed = -accounts["client_pnl_usd"], accounts["markup_usd"]
@@ -66,6 +76,7 @@ def routing(con, cfg, train, test):
             ("all B-book", 0, kept.sum(), 0.0),
             ("all A-book", len(accounts), 0.0, passed.sum()),
             ("A-book the flagged accounts", int(a.sum()), kept[~a].sum(), passed[a].sum()),
+            (f"B-book, flagged accounts {wider:g} spreads wider", 0, kept.sum() + accounts["widen_usd"][a].sum(), 0.0),
         ],
         columns=["policy", "accounts_on_a_book", "b_book_pnl_usd", "a_book_markup_usd"],
     )

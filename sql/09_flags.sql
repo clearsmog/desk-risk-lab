@@ -1,5 +1,5 @@
 -- One flag per account, from the results of checks 03 to 06 for the same period.
--- Inputs (registered by desklab/detect.py): scorecard, markout, stale, news.
+-- Inputs (registered by desklab/detect.py): scorecard, markout, stale, news, linked.
 -- Thresholds come from [flags] in config.toml.
 -- The rules are applied in order; an account gets the first one it meets.
 -- The news rule looks at behaviour only (where the volume is), not at whether the
@@ -14,9 +14,11 @@ WITH m AS (
     FROM markout
     GROUP BY account
 )
-SELECT s.account, s.grp, s.n_trades, s.pnl_usd, s.median_hold_s, s.share_under_10s,
+SELECT s.account, s.grp, s.ib, s.n_trades, s.pnl_usd, s.median_hold_s, s.share_under_10s,
        m.t_1s, m.t_60s, m.t_300s, st.share_stale, n.share_news_lots, s.swap_avoided_usd,
        CASE
+           WHEN s.account IN (SELECT account_a FROM linked UNION SELECT account_b FROM linked)
+               THEN 'linked_hedge'
            WHEN s.n_trades >= $min_trades AND m.mean_1s > 0 AND m.t_1s > $t_min
                 AND s.share_under_10s > $la_share_under_10s
                 AND st.share_stale > $la_share_stale

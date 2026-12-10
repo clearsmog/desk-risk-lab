@@ -52,6 +52,15 @@ def build_market(cfg, out_dir):
         counts["lp_quotes"] += len(quotes)
         counts["ticks"] += len(ticks)
 
+    tiers = pd.DataFrame(
+        [
+            {"asset_class": asset_class, "from_lots": float(lower), "to_lots": float(upper), "leverage": leverage}
+            for asset_class, steps in cfg["margin_tiers"].items()
+            for lower, (upper, leverage) in zip([0] + [s[0] for s in steps], steps)
+        ]
+    )
+    tiers.to_parquet(out / "margin_tiers.parquet", index=False)
+
     truth = pd.concat(truth).sort_values(["ts_from", "symbol"], ignore_index=True)
     truth.to_parquet(out / "truth_feed.parquet", index=False)
     counts |= {"symbols": len(symbols), "news_events": len(news), "truth_feed": len(truth)}
@@ -59,7 +68,7 @@ def build_market(cfg, out_dir):
 
 
 def build_flow(cfg, out_dir):
-    """Write accounts, routing_rules, orders, deals, lp_fills and the truth tables."""
+    """Write accounts, routing_rules, orders, deals, lp_fills, margin_events, balance_ops and the truth tables."""
     out = Path(out_dir)
     # a separate generator, so changing the clients does not change the market
     rng = np.random.default_rng([cfg["sim"]["seed"], 1000])
@@ -73,13 +82,9 @@ def build_flow(cfg, out_dir):
             for symbol in cfg["symbols"]
         ]
     )
-    intents = agents.make_intents(cfg, truth_accounts, ticks, lps, rng)
-    orders, deals, lp_fills, truth_deals = bridge.run(cfg, accounts, intents, ticks, lps, rng)
-
-    tables = {
-        "accounts": accounts, "routing_rules": rules, "orders": orders, "deals": deals,
-        "lp_fills": lp_fills, "truth_accounts": truth_accounts, "truth_deals": truth_deals,
-    }
+    intents = agents.make_intents(cfg, accounts, truth_accounts, ticks, lps, rng)
+    tables = bridge.run(cfg, accounts, intents, ticks, lps, rng)
+    tables |= {"accounts": accounts, "routing_rules": rules, "truth_accounts": truth_accounts}
     for name, df in tables.items():
         df.to_parquet(out / f"{name}.parquet", index=False)
     return {name: len(df) for name, df in tables.items()}

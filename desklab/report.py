@@ -52,7 +52,7 @@ def build(con, cfg, date):
 
     flagged = detect.flags(con, cfg, start, end)
     toxic = flagged[flagged["flag"].isin(detect.TOXIC)][
-        ["account", "grp", "flag", "n_trades", "pnl_usd", "t_1s", "t_60s", "share_stale", "share_news_lots"]
+        ["account", "grp", "ib", "flag", "n_trades", "pnl_usd", "t_1s", "t_60s", "share_stale", "share_news_lots"]
     ].sort_values(["flag", "account"])
     new = found[found["rule"] == "toxic_account"]["entity"].tolist()
 
@@ -62,6 +62,15 @@ def build(con, cfg, date):
     faults = db.run(con, "08", from_ts=day, to_ts=end)
     breaks = db.run(con, "12", from_ts=day, to_ts=end)
     margin = db.run(con, "10", as_of=end, **cfg["margin"]).query("status != 'ok'")
+    stops = db.run(con, "10c", from_ts=day, to_ts=end)[
+        ["ts", "account", "grp", "ib", "symbols", "margin_level", "closed_pnl_usd", "reset_usd"]
+    ]
+    near = db.run(con, "10b", as_of=end, **cfg["margin"]).head(5)[
+        ["account", "ib", "symbol", "net_lots", "margin_level", "move_pct", "stop_out_price"]
+    ]
+    ibs = detect.with_flags(con, flagged, "03c", from_ts=start, to_ts=end)
+    linked = db.run(con, "17", from_ts=start, to_ts=end, **cfg["flags"]).drop(columns=["first_ts"])
+    linked["last_ts"] = linked["last_ts"].dt.strftime("%a %H:%M")
     swaps = db.run(con, "11b", from_ts=day, to_ts=end)
     swap_errors = db.run(con, "11", from_ts=day, to_ts=end)
     a_deals = con.execute(
@@ -95,8 +104,16 @@ def build(con, cfg, date):
         table(lp, {"reject_rate": 3, "slippage_spreads": 3, "share_worse": 3, "share_better": 3, "eff_spread_spreads": 2}),
         "## LP feed faults (check 08)",
         table(faults.groupby(["lp", "kind"]).size().rename("episodes").reset_index()) if len(faults) else "None found.",
-        "## Margin at the end of the day (check 10)",
-        table(margin, {"margin_level": 2}) if len(margin) else "No account is on margin call or under the stop-out level.",
+        "## Introducing brokers, on all trades up to the end of the day (check 03c)",
+        table(ibs, {"lots": 0, "share_winning": 2, "markout_1s": 2}),
+        "Linked pairs (check 17): " + ("none found." if linked.empty else "\n\n" + table(linked, {"share": 2, "lots_each": 2})),
+        "## Margin (checks 10, 10b, 10c)",
+        "Stopped out today:",
+        table(stops.assign(ts=stops["ts"].dt.strftime("%H:%M:%S")), {"margin_level": 2}) if len(stops) else "None.",
+        "On margin call or under the stop-out level at the end of the day:",
+        table(margin, {"margin_level": 2}) if len(margin) else "None.",
+        "Nearest to a stop-out at the end of the day (move_pct: how far the symbol has to move):",
+        table(near, {"net_lots": 2, "margin_level": 2, "move_pct": 2, "stop_out_price": 2}),
         "## Swaps charged at the 22:00 rollover (checks 11, 11b)",
         (table(swaps.assign(ts=swaps["ts"].dt.strftime("%a %H:%M")), {"lots": 2}) if len(swaps) else "No rollover.")
         + f"\n\nSwap check against the symbol table: {'no errors' if swap_errors.empty else f'{len(swap_errors)} errors'}.",

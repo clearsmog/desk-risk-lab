@@ -27,7 +27,16 @@ def check(name, **params):
 def flags(from_ts, to_ts):
     with db.connect(DB) as con:
         flagged = detect.flags(con, CFG, from_ts, to_ts)
+        shape = db.run(con, "04b", from_ts=from_ts, to_ts=to_ts, **CFG["flags"])[["account", "drift_5s", "shape"]]
+        flagged = flagged.merge(shape, on="account", how="left")
         return flagged, charts.markout_curves(con, flagged, from_ts, to_ts), detect.score(con, flagged)
+
+
+@st.cache_data(show_spinner=False)
+def by_ib(from_ts, to_ts):
+    """Check 03c, which reads the flags of the same period."""
+    with db.connect(DB) as con:
+        return detect.with_flags(con, detect.flags(con, CFG, from_ts, to_ts), "03c", from_ts=from_ts, to_ts=to_ts)
 
 
 @st.cache_data(show_spinner=False)
@@ -86,7 +95,7 @@ def monitor():
     a.metric("House P&L since Monday", charts.usd(by_book.sum()))
     b.metric("B-book (minus client P&L)", charts.usd(by_book.get("B-book", 0)))
     c.metric("A-book (markup, commission)", charts.usd(by_book.get("A-book", 0)))
-    d.metric("Hedges at LPs", charts.usd(by_book.get("hedge", 0)))
+    d.metric("P&L on hedges at LPs", charts.usd(by_book.get("hedge", 0)))
     e.metric("Symbols over limit / over 80%", f"{breaches} / {warnings}")
 
     left, right = st.columns(2)
@@ -107,6 +116,44 @@ def monitor():
         )
     plot(charts.exposure_history(check("01c", from_ts=START, to_ts=as_of)))
     show_sql("01", "01c")
+
+    st.subheader("Margin")
+    m = CFG["margin"]
+    near = check("10b", as_of=as_of, **m)
+    stops = check("10c", from_ts=START, to_ts=as_of)
+    st.caption(
+        f"Margin call under {m['call']:.0%}, stop-out under {m['stop_out']:.0%}. The server checks every account once a "
+        f"second and closes positions, largest loss first. Up to the replay time {len(stops)} accounts were stopped out "
+        f"and {charts.usd(stops['reset_usd'].sum())} of negative balances was written off."
+    )
+    left, right = st.columns(2)
+    with left:
+        st.markdown("Accounts nearest to a stop-out")
+        st.dataframe(
+            near.head(8)[["account", "ib", "symbol", "net_lots", "margin_level", "move_pct", "stop_out_price"]],
+            hide_index=True, width="stretch",
+            column_config={
+                "account": st.column_config.NumberColumn("Account", format="%d"), "ib": "IB", "symbol": "Symbol",
+                "net_lots": st.column_config.NumberColumn("Net lots", format="%.2f"),
+                "margin_level": st.column_config.NumberColumn("Margin level", format="percent"),
+                "move_pct": st.column_config.NumberColumn("Move to stop-out", format="%.2f%%", help="How far the symbol has to move, other prices unchanged"),
+                "stop_out_price": st.column_config.NumberColumn("At price"),
+            },
+        )
+    with right:
+        st.markdown("Stop-outs so far")
+        st.dataframe(
+            stops[["ts", "account", "ib", "symbols", "margin_level", "closed_pnl_usd", "reset_usd"]],
+            hide_index=True, width="stretch",
+            column_config={
+                "ts": st.column_config.DatetimeColumn("Time (UTC)", format="ddd HH:mm:ss"),
+                "account": st.column_config.NumberColumn("Account", format="%d"), "ib": "IB", "symbols": "Symbol",
+                "margin_level": st.column_config.NumberColumn("Level before", format="percent", help="Far below 50% means the price jumped past the level"),
+                "closed_pnl_usd": st.column_config.NumberColumn("Closed P&L (USD)", format="localized"),
+                "reset_usd": st.column_config.NumberColumn("Written off (USD)", format="localized"),
+            },
+        )
+    show_sql("10b", "10c")
 
     found = recent_alerts(as_of)
     st.subheader("Alerts in the last 24 hours")
@@ -146,7 +193,7 @@ def monitor():
         st.dataframe(
             accounts[accounts["symbol"] == symbol].drop(columns="symbol"), hide_index=True, width="stretch",
             column_config={
-                "account": st.column_config.NumberColumn("Account", format="%d"), "grp": "Group",
+                "account": st.column_config.NumberColumn("Account", format="%d"), "grp": "Group", "ib": "IB",
                 "net_lots": st.column_config.NumberColumn("Net lots", format="%.2f"),
                 "share": st.column_config.NumberColumn("Share of client net", format="percent"),
             },
@@ -172,7 +219,7 @@ def flag_name(flag):
 
 FLAG_COLUMNS = {
     "account": st.column_config.NumberColumn("Account", format="%d"),
-    "grp": "Group", "flag": "Flag",
+    "grp": "Group", "ib": "IB", "flag": "Flag",
     "n_trades": st.column_config.NumberColumn("Trades"),
     "pnl_usd": st.column_config.NumberColumn("Client P&L (USD)", format="localized"),
     "median_hold_s": st.column_config.NumberColumn("Median hold (s)", format="%.0f"),
@@ -183,7 +230,59 @@ FLAG_COLUMNS = {
     "share_stale": st.column_config.NumberColumn("Entries on stale price", format="percent"),
     "share_news_lots": st.column_config.NumberColumn("Volume near news", format="percent"),
     "swap_avoided_usd": st.column_config.NumberColumn("Swap avoided (USD)", format="localized"),
+    "drift_5s": st.column_config.NumberColumn("Move before entry", format="%.1f", help="Reference mid over the 5 s before the fill, in the trade's direction, in normal spreads"),
+    "shape": st.column_config.TextColumn("Edge", help="speed: ahead one second after the fill. information: ahead only after a minute or more"),
 }
+
+
+def groups_of_accounts(from_ts, to_ts):
+    """Flow read above the single account: per IB, linked pairs, and how concentrated the profit is."""
+    st.subheader("Introducing brokers and linked accounts")
+    st.caption(
+        "An IB's clients arrive together and often trade alike, so the same figures are read per IB. "
+        "Linked accounts open opposite positions of the same size within seconds of each other."
+    )
+    money = {"format": "localized"}
+    st.dataframe(
+        by_ib(from_ts, to_ts), hide_index=True, width="stretch",
+        column_config={
+            "ib": "IB", "accounts": st.column_config.NumberColumn("Accounts"), "trades": st.column_config.NumberColumn("Trades"),
+            "lots": st.column_config.NumberColumn("Lots", format="%.0f"),
+            "client_pnl_usd": st.column_config.NumberColumn("Client P&L (USD)", **money),
+            "share_winning": st.column_config.NumberColumn("Accounts in profit", format="percent"),
+            "markout_1s": st.column_config.NumberColumn("Markout 1s (spreads)", format="%.2f"),
+            "flagged": st.column_config.NumberColumn("Flagged"), "flags": "Flags",
+            "reset_usd": st.column_config.NumberColumn("Written off (USD)", **money),
+        },
+    )
+    left, right = st.columns(2)
+    with left:
+        st.markdown("Linked pairs")
+        st.dataframe(
+            check("17", from_ts=from_ts, to_ts=to_ts, **CFG["flags"]), hide_index=True, width="stretch",
+            column_config={
+                "account_a": st.column_config.NumberColumn("Account", format="%d"),
+                "account_b": st.column_config.NumberColumn("Account ", format="%d"), "ib_a": "IB", "ib_b": "IB ",
+                "matches": st.column_config.NumberColumn("Matched orders"),
+                "share": st.column_config.NumberColumn("Share of trades", format="percent"),
+                "lots_each": st.column_config.NumberColumn("Lots each", format="%.2f"),
+                "first_ts": st.column_config.DatetimeColumn("First", format="ddd HH:mm"),
+                "last_ts": st.column_config.DatetimeColumn("Last", format="ddd HH:mm"),
+            },
+        )
+    with right:
+        st.markdown("How much of the clients' profit the top accounts took (B-book)")
+        st.dataframe(
+            check("03d", from_ts=from_ts, to_ts=to_ts), hide_index=True, width="stretch",
+            column_config={
+                "top_accounts": st.column_config.NumberColumn("Top accounts"),
+                "profit_usd": st.column_config.NumberColumn("Profit (USD)", **money),
+                "share_of_profit": st.column_config.NumberColumn("Share of all winners' profit", format="percent"),
+                "winning_accounts": st.column_config.NumberColumn("Winning accounts"),
+                "all_winners_usd": st.column_config.NumberColumn("All winners (USD)", **money),
+            },
+        )
+    show_sql("03c", "17", "03d")
 
 
 def clients():
@@ -201,7 +300,7 @@ def clients():
     st.subheader("Accounts")
     only_flagged = st.toggle("Flagged accounts only", value=True)
     table = flagged[flagged["flag"] != "none"] if only_flagged else flagged
-    table = table[["account", "grp", "flag"] + [c for c in FLAG_COLUMNS if c not in ("account", "grp", "flag")]]
+    table = table[list(FLAG_COLUMNS)]
     table = table.assign(flag=table["flag"].map(flag_name), swap_avoided_usd=table["swap_avoided_usd"] + 0.0)
     picked = st.dataframe(
         table, hide_index=True, width="stretch", height=330, column_config=FLAG_COLUMNS,
@@ -211,6 +310,7 @@ def clients():
 
     if table.empty:
         st.info("No account is flagged in this period. Turn the switch off to list every account.")
+        groups_of_accounts(from_ts, to_ts)
         return
     rows = picked.selection.rows
     account = int(table.iloc[rows[0]]["account"]) if rows else int(table.iloc[0]["account"])
@@ -244,6 +344,7 @@ def clients():
         },
     )
     show_sql("03b")
+    groups_of_accounts(from_ts, to_ts)
 
     with st.expander("How the flags compare with the labels planted in the simulation"):
         st.markdown("Rows are the behaviour each account was generated with. The checks never read these labels.")
@@ -274,6 +375,35 @@ def quality():
     with right:
         plot(charts.lp_slippage(lp))
     show_sql("07")
+
+    st.subheader("Last look and depth")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("Rejects by how the price moved while the LP held the order")
+        look = check("07b", from_ts=from_ts, to_ts=to_ts)
+        st.dataframe(
+            look.pivot(index="lp", columns="move", values="reject_rate").reset_index(), hide_index=True, width="stretch",
+            column_config={"lp": "LP"} | {
+                c: st.column_config.NumberColumn(f"Rejected, price moved {c}" if c != "flat" else "Rejected, price flat", format="percent")
+                for c in ("against the LP", "flat", "for the LP")
+            },
+        )
+        st.caption("An LP that rejects only when the price has moved against it is using last look as an option.")
+    with right:
+        st.markdown("Size shown at the best price, against the orders sent")
+        depth = check("07c", from_ts=from_ts, to_ts=to_ts)
+        st.dataframe(
+            depth[depth["symbol"] == "XAUUSD"].drop(columns="symbol"), hide_index=True, width="stretch",
+            column_config={
+                "lp": "LP", "size_median": st.column_config.NumberColumn("Median size (lots)"),
+                "size_p10": st.column_config.NumberColumn("Thin 10% (lots)", help="One quote in ten shows this size or less"),
+                "orders": st.column_config.NumberColumn("Orders"), "over_size": st.column_config.NumberColumn("Larger than shown"),
+                "share_over_size": st.column_config.NumberColumn("Share", format="percent"),
+                "largest_order": st.column_config.NumberColumn("Largest order (lots)", format="%.2f"),
+            },
+        )
+        st.caption("XAUUSD. One price level per LP; a real LP would fill the larger orders in parts.")
+    show_sql("07b", "07c")
 
     st.subheader("Feed faults")
     episodes = check("08", from_ts=from_ts, to_ts=to_ts)
@@ -325,7 +455,8 @@ def routing():
     st.caption(
         f"Accounts are flagged on days 1-{days} only. The table compares what the house would have made on the "
         f"trades opened on days {days + 1}-{CFG['sim']['days']}, so the flags never saw the trades they are judged on. "
-        "Accounts already on the A-book (the institutional group) are left out."
+        "Accounts already on the A-book (the institutional group) are left out. The last policy keeps everyone on the "
+        f"B-book and quotes the same flagged accounts {CFG['routing']['widen_spreads']:g} normal spreads wider."
     )
     left, right = st.columns(2)
     with left:
@@ -344,6 +475,7 @@ def routing():
     money = {
         "client_pnl_usd": st.column_config.NumberColumn("Client P&L (USD)", format="localized", help="What the house loses if it keeps these trades"),
         "markup_usd": st.column_config.NumberColumn("Markup (USD)", format="localized", help="What the house keeps if it passes them to an LP"),
+        "widen_usd": st.column_config.NumberColumn("Wider spread (USD)", format="localized", help="What a wider spread would collect on the same trades"),
         "to_a_book": st.column_config.CheckboxColumn("Moved to A-book"), "trades": st.column_config.NumberColumn("Trades"),
     }
     left, right = st.columns(2)
