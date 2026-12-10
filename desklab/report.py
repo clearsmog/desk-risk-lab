@@ -53,7 +53,7 @@ def build(con, cfg, date):
     flagged = detect.flags(con, cfg, start, end)
     toxic = flagged[flagged["flag"].isin(detect.TOXIC)][
         ["account", "grp", "flag", "n_trades", "pnl_usd", "t_1s", "t_60s", "share_stale", "share_news_lots"]
-    ]
+    ].sort_values(["flag", "account"])
     new = found[found["rule"] == "toxic_account"]["entity"].tolist()
 
     scorecard = db.run(con, "03", from_ts=day, to_ts=end).dropna(subset=["pnl_usd"]).sort_values("pnl_usd")
