@@ -298,7 +298,7 @@ def quality():
                 "ts_from": st.column_config.DatetimeColumn("From (UTC)", format="ddd HH:mm:ss.SSS"),
                 "ts_to": st.column_config.DatetimeColumn("To", format="HH:mm:ss.SSS"),
                 "held_ms": st.column_config.NumberColumn("Lasted (ms)"),
-                "max_gap_spreads": st.column_config.NumberColumn("Largest gap (spreads)", format="%.1f"),
+                "max_gap_spreads": st.column_config.NumberColumn("Max gap", format="%.1f", help="Largest distance from the other LPs, in normal spreads"),
             },
         )
     with right:
@@ -371,6 +371,7 @@ def routing():
         f"best-priced LP. When the clients' position shrinks and the hedge has pushed the house more than {b['unwind_at']:.0%} of "
         f"the limit the other way, the hedge is cut. Hedge P&L for the week: {charts.usd(pnl[pnl['book'] == 'hedge']['house_pnl_usd'].sum())}."
     )
+    hedges = hedges.assign(price_fill=hedges["price_fill"].map(lambda p: "—" if pd.isna(p) else f"{p:g}"))
     st.dataframe(
         hedges, hide_index=True, width="stretch", height=320,
         column_config={

@@ -119,10 +119,11 @@ def markout_curves(con, flagged, from_ts, to_ts):
     ).df()
     con.unregister("flagged")
     groups = [g for g in FLAG_TITLES if g in set(df["flag"])]
-    titles = [
-        f"{FLAG_TITLES[g]}<br>accounts: {df.loc[df['flag'] == g, 'accounts'].iloc[0]}" for g in groups
-    ]
-    fig = make_subplots(rows=1, cols=len(groups), subplot_titles=titles)
+    titles = []
+    for g in groups:
+        n = df.loc[df["flag"] == g, "accounts"].iloc[0]
+        titles.append(f"{FLAG_TITLES[g]}<br>accounts: {n}" + (" (noisy)" if n < 3 else ""))
+    fig = make_subplots(rows=1, cols=len(groups), subplot_titles=titles, shared_yaxes=True, horizontal_spacing=0.03)
     for i, g in enumerate(groups, start=1):
         d = df[df["flag"] == g]
         colour = NEUTRAL if g in ("none", "scalping_watch") else CRITICAL
@@ -131,8 +132,16 @@ def markout_curves(con, flagged, from_ts, to_ts):
             line=dict(color=colour, width=2.5), marker=dict(size=8), showlegend=False, row=1, col=i,
             hovertemplate="%{x}: %{y:.2f} spreads<extra></extra>",
         )
+        first = d.iloc[0]
+        fig.add_annotation(
+            x=f"{first['horizon_s']}s", y=first["mean_spreads"], text=f"1s: {first['mean_spreads']:+.1f}",
+            showarrow=False, xanchor="left", xshift=6,
+            yanchor="bottom" if first["mean_spreads"] >= 0 else "top", yshift=6 if first["mean_spreads"] >= 0 else -6,
+            font=dict(color=colour, size=13), row=1, col=i,
+        )
         fig.add_hline(y=0, line_color=INK, line_width=1, row=1, col=i)
     fig.update_xaxes(title_text="time after the fill")
+    fig.update_yaxes(range=[df["mean_spreads"].min() - 0.8, df["mean_spreads"].max() + 0.5])
     fig.update_yaxes(title_text="mean markout (normal spreads)", row=1, col=1)
     fig.update_layout(
         title="Mean markout after the opening fill, by flag (above zero = the client is ahead)",
@@ -228,6 +237,12 @@ def faults_by_hour(episodes):
     return fig
 
 
+CROSSED_NOTE = (
+    "When a stale LP leaves the book crossed (best bid at or above best ask), "
+    "the client feed quotes the midpoint plus markup."
+)
+
+
 def quote_window(con, symbol, lp, ts_from, ts_to, pad_s=2.0, price="ask"):
     """LP quotes and the client quote (ask or bid) around one episode, with the episode shaded."""
     window = "ts BETWEEN ?::TIMESTAMP - to_milliseconds(?) AND ?::TIMESTAMP + to_milliseconds(?)"
@@ -251,7 +266,11 @@ def quote_window(con, symbol, lp, ts_from, ts_to, pad_s=2.0, price="ask"):
     fig.add_vrect(x0=ts_from, x1=ts_to, fillcolor=LP_COLOURS.get(lp, NEUTRAL), opacity=0.1, line_width=0)
     digits = con.execute("SELECT digits FROM symbols WHERE symbol = ?", [symbol]).fetchall()[0][0]
     fig.update_layout(
-        title=f"{symbol}: {lp} away from the other LPs (shaded)", width=900, height=420,
+        title=dict(
+            text=f"{symbol}: {lp} away from the other LPs (shaded)",
+            subtitle=dict(text=CROSSED_NOTE, font=dict(color=INK_2, size=12)),
+        ),
+        width=900, height=420, margin=dict(t=90),
         xaxis_title="time (UTC)", yaxis_title=f"{price} price", yaxis_tickformat=f".{digits}f",
     )
     return fig
@@ -266,7 +285,7 @@ def deal_window(con, f, pad_s=3.0):
         marker=dict(symbol="x", size=14, color=CRITICAL, line=dict(width=2, color=CRITICAL)),
     )
     side = "buy" if f["side"] > 0 else "sell"
-    fig.update_layout(title=f"Deal {f['deal_id']}: {side} {f['lots']:g} lots {f['symbol']} and the {price} quotes around it")
+    fig.update_layout(title_text=f"Deal {f['deal_id']}: {side} {f['lots']:g} lots {f['symbol']} and the {price} quotes around it")
     return fig
 
 
@@ -286,7 +305,7 @@ def stale_episode(con, symbol="EURUSD", pad_s=2.0):
         [symbol],
     ).fetchall()[0]
     fig = quote_window(con, symbol, lp, ts_from, ts_to, pad_s)
-    fig.update_layout(title=f"{symbol}: {lp} stops updating while the market moves (shaded)")
+    fig.update_layout(title_text=f"{symbol}: {lp} stops updating while the market moves (shaded)")
     return fig
 
 

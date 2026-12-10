@@ -13,8 +13,8 @@ WITH t AS (
 SELECT account,
        count(*) AS n,
        count(*) FILTER (in_window) AS n_news,
-       round(sum(lots) FILTER (in_window) / sum(lots), 3) AS share_news_lots,
+       round(coalesce(sum(lots) FILTER (in_window), 0) / sum(lots), 3) AS share_news_lots,
        round(median(hold_s) FILTER (in_window), 1) AS median_news_hold_s
 FROM t
 GROUP BY account
-ORDER BY share_news_lots DESC NULLS LAST, n_news DESC;
+ORDER BY share_news_lots DESC, n_news DESC;
