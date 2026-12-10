@@ -1,0 +1,32 @@
+[project]
+name = "desklab"
+version = "0.1.0"
+description = "Tick-level simulation of an FX/CFD broker's MT5 + bridge stack, with the dealing desk's daily checks written as SQL. Personal project, synthetic data."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.1",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pyarrow>=26.0.1",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+desklab = "desklab.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["desklab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
