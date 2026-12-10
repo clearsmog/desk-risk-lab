@@ -54,6 +54,18 @@ def cmd_detect(args):
             )
 
 
+def cmd_routing(args):
+    cfg = config.load(args.config)
+    train = train_window(cfg)
+    test = (train[1], pd.Timestamp(cfg["sim"]["start"]) + pd.Timedelta(days=cfg["sim"]["days"]))
+    with db.connect(args.db) as con:
+        accounts, by_flag, policies = detect.routing(con, cfg, train, test)
+    print(f"flags from {train[0]:%a %d %b} to {train[1]:%a %d %b}; trades opened from {test[0]:%a %d %b} to {test[1]:%a %d %b}\n")
+    print(policies.to_string(index=False, float_format="{:,.0f}".format))
+    print()
+    print(by_flag.to_string(index=False, float_format="{:,.0f}".format))
+
+
 def cmd_alerts(args):
     with db.connect(args.db) as con:
         where = "WHERE ts >= ?::DATE AND ts < ?::DATE + 1" if args.date else ""
@@ -120,6 +132,9 @@ def main():
     p.add_argument("--from-ts")
     p.add_argument("--to-ts")
     p.set_defaults(func=cmd_detect)
+
+    p = sub.add_parser("routing", help="A/B routing what-if: flag on the first days, measure on the rest")
+    p.set_defaults(func=cmd_routing)
 
     p = sub.add_parser("alerts", help="show the alerts stored by build")
     p.add_argument("--date", help="one day, e.g. 2026-12-03; default is every day")

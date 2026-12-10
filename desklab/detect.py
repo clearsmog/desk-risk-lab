@@ -44,6 +44,35 @@ def score(con, flagged):
     return matrix, pd.DataFrame(rows)
 
 
+def routing(con, cfg, train, test):
+    """Flag on the train period, then compare routing policies on the test period (check 13).
+
+    Returns (per account, per flag, per policy). House P&L per policy:
+    all B-book = minus every client's P&L; all A-book = markup on every trade;
+    by flag = A-book for accounts flagged latency_arb, news or informed, B-book for the rest.
+    """
+    flagged = flags(con, cfg, *train)
+    con.register("flagged", flagged[["account", "flag"]])
+    accounts = db.run(con, "13", from_ts=test[0], to_ts=test[1])
+    con.unregister("flagged")
+    by_flag = accounts.groupby(["flag", "to_a_book"], as_index=False).agg(
+        accounts=("account", "count"), trades=("trades", "sum"),
+        client_pnl_usd=("client_pnl_usd", "sum"), markup_usd=("markup_usd", "sum"),
+    ).sort_values("client_pnl_usd", ascending=False)
+    a = accounts["to_a_book"]
+    kept, passed = -accounts["client_pnl_usd"], accounts["markup_usd"]
+    policies = pd.DataFrame(
+        [
+            ("all B-book", 0, kept.sum(), 0.0),
+            ("all A-book", len(accounts), 0.0, passed.sum()),
+            ("A-book the flagged accounts", int(a.sum()), kept[~a].sum(), passed[a].sum()),
+        ],
+        columns=["policy", "accounts_on_a_book", "b_book_pnl_usd", "a_book_markup_usd"],
+    )
+    policies["house_pnl_usd"] = policies["b_book_pnl_usd"] + policies["a_book_markup_usd"]
+    return accounts, by_flag, policies
+
+
 def score_feed(con, from_ts, to_ts):
     """Compare the feed faults found by check 08 with truth_feed (same LP and symbol, overlapping in time)."""
     found = db.run(con, "08", from_ts=from_ts, to_ts=to_ts)

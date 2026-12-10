@@ -113,6 +113,12 @@ def test_house_hedges_back_inside_the_limit(world):
         assert abs(house_lots) * sym["contract_size"] * last_mid <= 1.05 * sym["limit_usd"], symbol
 
 
+def test_hedge_is_cut_when_the_clients_position_shrinks(world):
+    # at least one hedge order goes against the first hedge in its symbol, i.e. reduces it
+    hedges = world["lp_fills"].query("purpose == 'hedge' and status == 'filled'")
+    assert (hedges["side"] * hedges.groupby("symbol")["side"].transform("first") < 0).any(), "no hedge was ever reduced"
+
+
 def test_latency_arbitrage_trades_on_stale_prices(world):
     """Sanity check of the simulation, using the labels: only the arbitrageur buys below LP1's bid."""
     _, lps = prices.load(world["data"], world["cfg"]["symbols"])

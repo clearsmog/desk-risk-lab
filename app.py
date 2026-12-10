@@ -312,6 +312,77 @@ def quality():
     show_sql("08b")
 
 
+@st.cache_data(show_spinner=False)
+def routing_whatif():
+    with db.connect(DB) as con:
+        return detect.routing(con, CFG, (START, TRAIN_END), (TRAIN_END, END))
+
+
+def routing():
+    st.title("Routing and hedging")
+    accounts, by_flag, policies = routing_whatif()
+    days = CFG["detect"]["train_days"]
+    st.caption(
+        f"Accounts are flagged on days 1-{days} only. The table compares what the house would have made on the "
+        f"trades opened on days {days + 1}-{CFG['sim']['days']}, so the flags never saw the trades they are judged on. "
+        "Accounts already on the A-book (the institutional group) are left out."
+    )
+    left, right = st.columns(2)
+    with left:
+        plot(charts.routing_policies(policies))
+    with right:
+        st.dataframe(
+            policies, hide_index=True, width="stretch",
+            column_config={
+                "policy": "Policy", "accounts_on_a_book": st.column_config.NumberColumn("On A-book"),
+                "b_book_pnl_usd": st.column_config.NumberColumn("B-book (USD)", format="localized", help="Minus the P&L of the clients kept on the B-book"),
+                "a_book_markup_usd": st.column_config.NumberColumn("A-book (USD)", format="localized", help="Markup kept on the trades passed to an LP"),
+                "house_pnl_usd": st.column_config.NumberColumn("House (USD)", format="localized"),
+            },
+        )
+    st.subheader("Where the difference comes from")
+    money = {
+        "client_pnl_usd": st.column_config.NumberColumn("Client P&L (USD)", format="localized", help="What the house loses if it keeps these trades"),
+        "markup_usd": st.column_config.NumberColumn("Markup (USD)", format="localized", help="What the house keeps if it passes them to an LP"),
+        "to_a_book": st.column_config.CheckboxColumn("Moved to A-book"), "trades": st.column_config.NumberColumn("Trades"),
+    }
+    left, right = st.columns(2)
+    with left:
+        st.markdown("By flag")
+        st.dataframe(
+            by_flag.assign(flag=by_flag["flag"].map(flag_name)), hide_index=True, width="stretch",
+            column_config=money | {"flag": "Flag", "accounts": st.column_config.NumberColumn("Accounts")},
+        )
+    with right:
+        st.markdown("The accounts moved to the A-book")
+        moved = accounts[accounts["to_a_book"]].drop(columns="to_a_book")
+        st.dataframe(
+            moved.assign(flag=moved["flag"].map(flag_name)), hide_index=True, width="stretch",
+            column_config=money | {"flag": "Flag", "account": st.column_config.NumberColumn("Account", format="%d")},
+        )
+    show_sql("13")
+
+    st.subheader("Overflow hedges")
+    hedges = check("14", from_ts=START, to_ts=END)
+    pnl = check("02", as_of=END)
+    b = CFG["bridge"]
+    st.caption(
+        f"When a symbol's house position passes its limit the bridge hedges it back to {b['hedge_to']:.0%} of the limit at the "
+        f"best-priced LP. When the clients' position shrinks and the hedge has pushed the house more than {b['unwind_at']:.0%} of "
+        f"the limit the other way, the hedge is cut. Hedge P&L for the week: {charts.usd(pnl[pnl['book'] == 'hedge']['house_pnl_usd'].sum())}."
+    )
+    st.dataframe(
+        hedges, hide_index=True, width="stretch", height=320,
+        column_config={
+            "ts": st.column_config.DatetimeColumn("Time (UTC)", format="ddd HH:mm:ss"), "symbol": "Symbol", "lp": "LP",
+            "side": "Side", "lots": st.column_config.NumberColumn("Lots", format="%.2f"), "status": "Status",
+            "price_fill": "Fill", "latency_ms": st.column_config.NumberColumn("Latency (ms)"),
+            "hedge_position_lots": st.column_config.NumberColumn("Hedge position after (lots)", format="%.2f"),
+        },
+    )
+    show_sql("14")
+
+
 if __name__ == "__main__":
     st.set_page_config(page_title="Desk risk lab", layout="wide")
     if not Path(DB).exists():
@@ -322,6 +393,7 @@ if __name__ == "__main__":
             st.Page(monitor, title="Monitor", url_path="monitor", default=True),
             st.Page(clients, title="Client flow", url_path="clients"),
             st.Page(quality, title="LP and feed quality", url_path="quality"),
+            st.Page(routing, title="Routing and hedging", url_path="routing"),
         ],
         position="top",
     ).run()

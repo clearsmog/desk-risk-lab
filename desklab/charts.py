@@ -277,6 +277,21 @@ def stale_episode(con, symbol="EURUSD", pad_s=2.0):
     return fig
 
 
+def routing_policies(policies):
+    """House P&L on the test days under each routing policy, from check 13."""
+    d = policies.iloc[::-1]
+    fig = go.Figure(go.Bar(
+        y=d["policy"], x=d["house_pnl_usd"], orientation="h", marker_color=BLUE,
+        text=[usd(v) for v in d["house_pnl_usd"]], textposition="outside", textfont=dict(color=INK), cliponaxis=False,
+        hovertemplate="%{y}: %{x:,.0f} USD<extra></extra>",
+    ))
+    fig.add_vline(x=0, line_color=INK, line_width=1)
+    reach = d["house_pnl_usd"].abs().max() * 1.35
+    fig.update_xaxes(range=[-reach, reach], title_text="house P&L, USD")
+    fig.update_layout(title="House P&L on the test days under each routing policy", height=260, margin=dict(t=40))
+    return fig
+
+
 def spread_by_hour(spreads):
     """Share of ticks quoted wider than twice the symbol's median spread, by hour, from check 08b."""
     wide = spreads.pivot(index="symbol", columns="hour_utc", values="share_wide") * 100

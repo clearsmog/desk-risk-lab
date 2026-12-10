@@ -4,16 +4,17 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation, the core checks, a three-page dashboard, alerts, a daily report and LP reconciliation are built. An A/B routing test is next.
+Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation and an A/B routing test are built.
 
 ## Run
 
 ```
 uv sync
-uv run desklab build            # 5 simulated days, about 11 million rows, about 50 seconds
+uv run desklab build            # 5 simulated days, about 11 million rows, about 40 seconds
 uv run desklab detect --score   # flag accounts from days 1-3, compare with the planted labels
 uv run desklab sql 01           # any check in sql/ by number: exposure against limits
 uv run desklab sql 07           # LP execution quality
+uv run desklab routing          # A/B routing what-if: flag on days 1-3, measure on days 4-5
 uv run desklab alerts --date 2026-12-03   # the alerts raised that day
 uv run desklab report --date 2026-12-03   # the daily desk report, as Markdown
 uv run desklab charts           # writes docs/img/*.png
@@ -51,15 +52,15 @@ LP execution quality, days 1 to 3 (check 07):
 
 | LP | Orders | Reject rate | Latency p50 / p95 (ms) | Fills worse than quoted | Fills better than quoted |
 |---|---|---|---|---|---|
-| LP1 | 1,889 | 0.2% | 30 / 69 | 1.5% | 1.3% |
-| LP2 | 741 | 4.7% | 61 / 143 | 0% | 0% |
-| LP3 | 613 | 8.3% | 117 / 265 | 3.9% | 0% |
+| LP1 | 1,893 | 0.1% | 29 / 68 | 1.5% | 1.4% |
+| LP2 | 740 | 4.5% | 59 / 142 | 0% | 0% |
+| LP3 | 612 | 8.3% | 117 / 264 | 3.9% | 0% |
 
 LP1 slips both ways, so it is passing on the market. LP2 never slips but rejects when the price has moved (last look). LP3 is the slowest, rejects the most, and only ever slips against us.
 
 ## Dashboard
 
-`uv run streamlit run app.py` opens three pages. Every figure comes from one file in `sql/`, and each section shows that SQL.
+`uv run streamlit run app.py` opens four pages. Every figure comes from one file in `sql/`, and each section shows that SQL.
 
 **Monitor.** A replay clock steps through the week. At the chosen time the page shows house P&L by book, each symbol's position against its limit, how the position got there, and which accounts and routes it comes from.
 
@@ -73,13 +74,33 @@ LP1 slips both ways, so it is passing on the market. LP2 never slips but rejects
 
 ![LP and feed quality page](docs/img/dashboard_quality.png)
 
+**Routing and hedging.** The what-if below, the accounts it moves, and every overflow hedge order.
+
+![Routing and hedging page](docs/img/dashboard_routing.png)
+
+## A/B routing: does acting on the flags pay?
+
+Accounts are flagged on days 1 to 3. The comparison is on the trades opened on days 4 and 5, which the flags never saw. Accounts already on the A-book (the institutional group) are left out.
+
+| Policy for days 4-5 | Accounts on A-book | B-book: minus client P&L | A-book: markup kept | House P&L (USD) |
+|---|---|---|---|---|
+| All B-book | 0 | -11,952 | 0 | -11,952 |
+| All A-book | 271 | 0 | 20,129 | 20,129 |
+| A-book the 11 flagged accounts | 11 | 24,582 | 4,548 | 29,130 |
+
+The 11 flagged accounts (5 latency arbitrage, 5 news, 1 informed) made 36,534 USD on days 4 and 5. Kept on the B-book, that is the house's loss; passed to an LP, the house keeps 4,548 of markup instead. The other 260 accounts lost 24,582 between them, which the house keeps only if they stay on the B-book. Sending everyone to the A-book gives that up.
+
+What the number leaves out: it assumes the clients would have traded the same way and that an LP would have filled them at the same prices. An LP with last look would reject part of the latency-arbitrage flow, and might complain about the rest. Two days is a short test: the 14 scalpers lost 23,097 in it, which is most of the B-book gain. `sql/13_routing_whatif.sql` is the query.
+
+Overflow hedges: when a symbol's house position passes its limit, the bridge hedges it back to 80% of the limit at the best-priced LP. When the clients' position shrinks and the hedge has pushed the house more than 20% of the limit the other way, the hedge is cut. The week has 18 hedge orders (4 rejected by LP3 and retried elsewhere); `sql/14_hedges.sql` lists them.
+
 ## Alerts, daily report, reconciliation
 
 `desklab build` runs nine alert rules over the week and stores what they raise. Seven are one query each in `sql/alerts/`; two (house loss for the day, newly flagged accounts) call existing checks from `desklab/alerts.py`. Thresholds are in `config.toml`.
 
 | Rule | Raised when | Warning | Breach | Raised in 5 days |
 |---|---|---|---|---|
-| `exposure` | A symbol's house position passes a share of its limit | 80% | 100% | 13 |
+| `exposure` | A symbol's house position passes a share of its limit | 80% | 100% | 14 |
 | `house_pnl` | House loss since 00:00, checked hourly | 50k USD | 100k USD | 2 |
 | `toxic_account` | An account is newly flagged at the end of a day | any | | 15 |
 | `feed_fault` | Feed faults for one LP and symbol in an hour | 5 | 10 | 21 |
@@ -145,6 +166,8 @@ GROUP BY symbol
 | `08b_spread_by_hour.sql` | Client spread by symbol and hour |
 | `09_flags.sql` | One flag per account from checks 03 to 06 |
 | `12_recon.sql` | A-book deals against LP fills: breaks |
+| `13_routing_whatif.sql` | Per account on the test days: client P&L (B-book) against markup (A-book) |
+| `14_hedges.sql` | The house's hedge orders and the hedge position after each |
 | `alerts/*.sql` | One alert rule each |
 
 ## Market data
@@ -175,9 +198,9 @@ The chart shows one such episode at a news release. The market rises 25 pips; LP
 | `accounts` | 286 | Login, group, leverage, balance, swap-free flag, hedging or netting |
 | `routing_rules` | 30 | A-book or B-book per group and symbol |
 | `orders` | 36,499 | Every order request, filled or rejected, with the requested price and both timestamps |
-| `deals` | 36,487 | One per filled order: entry `in` / `out` / `inout`, position id, price, profit, route |
-| `lp_fills` | 5,437 | Every order sent to an LP (client A-book orders and house hedges): latency, status, quoted and filled price |
-| `truth_accounts`, `truth_deals` | 286 / 18,277 | The archetype behind each account and each opening deal. Used only for scoring |
+| `deals` | 36,489 | One per filled order: entry `in` / `out` / `inout`, position id, price, profit, route |
+| `lp_fills` | 5,447 | Every order sent to an LP (client A-book orders and house hedges): latency, status, quoted and filled price |
+| `truth_accounts`, `truth_deals` | 286 / 18,278 | The archetype behind each account and each opening deal. Used only for scoring |
 
 Orders, deals and positions follow MetaTrader 5: each filled order produces one deal; a deal opens (`in`), closes (`out`) or reverses (`inout`) a position; the position id is the ticket of the opening order. Hedging accounts hold one position per trade. Netting accounts hold one position per symbol, and an order larger than the opposite position reverses it.
 
@@ -200,7 +223,7 @@ The bridge:
 
 - B-book orders are filled in house at the client feed price.
 - A-book orders go to the LP showing the best price. Each LP has its own response time, last-look tolerance and slippage policy: LP1 fills at the new price either way, LP2 fills at the quoted price or rejects, LP3 passes on only the moves that hurt the client. After a reject the order is tried once at the next LP.
-- After each B-book fill the house compares its net position in the symbol with the limit and hedges the excess at an LP.
+- After each B-book fill the house compares its net position in the symbol with the limit and hedges the excess at an LP. When the clients' position shrinks, the hedge is cut back.
 
 ## Limits
 
@@ -210,6 +233,5 @@ The bridge:
 - Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
 - Swaps, margin calls and stop-outs are not applied yet, so there are no margin-level or swap alerts.
 - Alerts are computed after the fact over stored data. An alert that depends on a level (exposure, house loss) is raised each time the level is passed, so a position hovering at 80% raises several.
-- An overflow hedge is opened when a symbol passes its limit but is not closed when the clients' position falls back. The house can then be left holding the hedge alone (USOIL on Thursday in the Monitor screenshot).
 - The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.
 - Detection is scored against behaviour I generated. The rules would need recalibrating on real flow.

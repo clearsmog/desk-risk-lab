@@ -21,7 +21,7 @@ def window(con):
 
 
 def test_every_check_runs(con, window):
-    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b"):
+    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b", "14"):
         assert len(db.run(con, name, **window)) > 0, name
 
 
@@ -169,3 +169,21 @@ def test_flags_find_the_latency_arbitrageurs(con, world, window):
     assert la["precision"] == 1.0 and la["recall"] >= 0.6
     for archetype in ("retail_directional", "retail_active", "scalper", "institutional"):
         assert matrix.loc[archetype].get("latency_arb", 0) == 0
+
+
+def test_routing_policies_add_up(con, world, window):
+    cfg = copy.deepcopy(world["cfg"])
+    cfg["flags"]["min_trades"], cfg["flags"]["t_min"] = 10, 1.0
+    start = pd.Timestamp(cfg["sim"]["start"])
+    noon = start + pd.Timedelta(hours=12)
+    accounts, by_flag, policies = detect.routing(con, cfg, (start, noon), (noon, start + pd.Timedelta(days=1)))
+    p = policies.set_index("policy")
+    assert np.isclose(p.loc["all B-book", "house_pnl_usd"], -accounts["client_pnl_usd"].sum())
+    assert np.isclose(p.loc["all A-book", "house_pnl_usd"], accounts["markup_usd"].sum())
+    moved = accounts[accounts["to_a_book"]]
+    by_rule = p.loc["A-book the flagged accounts", "house_pnl_usd"]
+    assert np.isclose(by_rule - p.loc["all B-book", "house_pnl_usd"], (moved["client_pnl_usd"] + moved["markup_usd"]).sum())
+    assert (accounts["markup_usd"] >= 0).all() and by_flag["accounts"].sum() == len(accounts)
+    # only B-book accounts are in the comparison
+    inst = set(world["accounts"].query("grp == 'inst'")["login"])
+    assert not inst & set(accounts["account"])

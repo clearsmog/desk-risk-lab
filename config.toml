@@ -95,6 +95,7 @@ off_market_spreads = 8    # how far off, in normal spreads
 
 [bridge]
 hedge_to = 0.8            # after a limit breach, hedge the B-book back to this share of the limit
+unwind_at = 0.2           # cut a hedge once it has pushed the house this share of the limit the other way
 retry_ms = 500            # a client whose close was rejected tries again after this long
 network_ms = [20, 50]     # delay between a fast client's decision and the order reaching the server
 

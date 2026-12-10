@@ -3,7 +3,8 @@
 B-book orders are filled in house at the client feed price. A-book orders are
 sent to the LP showing the best price, which answers after its latency and may
 reject (last look). After every B-book fill the house checks its net position
-in the symbol against the limit and hedges the excess at an LP.
+in the symbol against the limit and hedges the excess at an LP. When the clients'
+position later shrinks, the hedge is cut back.
 
 MT5 conventions used here (checked against the MQL5 reference):
 - every executed order produces one deal;
@@ -83,14 +84,23 @@ def run(cfg, accounts, intents, ticks, lps, rng):
             return True, ts + latency, price, name
         return False, ts, np.nan, None
 
-    def hedge_if_over_limit(symbol, ts):
+    def manage_hedge(symbol, ts):
+        """Hedge the excess when the house is over its limit; cut the hedge back when it is no longer needed."""
         sym = cfg["symbols"][symbol]
-        per_lot = lot_usd(sym, ticks[symbol].mid(ts))
-        house = hedged[symbol] - client_net[symbol]          # centilots; clients long = house short
-        if abs(house) / 100 * per_lot <= sym["limit_usd"]:
+        limit = sym["limit_usd"] / lot_usd(sym, ticks[symbol].mid(ts)) * 100     # centilots
+        band = cfg["bridge"]["hedge_to"] * limit
+        clients = client_net[symbol]
+        house = hedged[symbol] - clients                     # clients long = house short
+        if abs(house) > limit:
+            trade = np.sign(house) * band - house            # back to hedge_to x limit
+        elif hedged[symbol] * house > cfg["bridge"]["unwind_at"] * limit * abs(hedged[symbol]):
+            # the clients' position shrank and the hedge has pushed the house the other
+            # way by more than unwind_at x limit: cut the hedge so the house is flat
+            keep = clients if clients * hedged[symbol] > 0 else 0
+            trade = keep - hedged[symbol]
+        else:
             return
-        target = np.sign(house) * cfg["bridge"]["hedge_to"] * sym["limit_usd"] / per_lot * 100
-        trade = int(round(target - house))
+        trade = int(round(trade))
         if trade == 0:
             return
         ok, *_ = lp_order(symbol, int(np.sign(trade)), abs(trade) / 100, ts, "hedge", None)
@@ -167,7 +177,7 @@ def run(cfg, accounts, intents, ticks, lps, rng):
 
         if grp["book"] == "B":
             client_net[symbol] += side * centi
-            hedge_if_over_limit(symbol, ts_done)
+            manage_hedge(symbol, ts_done)
 
     orders = pd.DataFrame(orders, columns=ORDER_COLS)
     deals = pd.DataFrame(deals, columns=DEAL_COLS)
