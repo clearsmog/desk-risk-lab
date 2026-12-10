@@ -45,7 +45,7 @@ The chart shows one such episode at a news release. The market rises 25 pips; LP
 | `orders` | 36,499 | Every order request, filled or rejected, with the requested price and both timestamps |
 | `deals` | 36,487 | One per filled order: entry `in` / `out` / `inout`, position id, price, profit, route |
 | `lp_fills` | 5,437 | Every order sent to an LP (client A-book orders and house hedges): latency, status, quoted and filled price |
-| `truth_accounts`, `truth_deals` | 286 / 18,249 | The archetype behind each account and each opening deal. Used only for scoring |
+| `truth_accounts`, `truth_deals` | 286 / 18,277 | The archetype behind each account and each opening deal. Used only for scoring |
 
 Orders, deals and positions follow MetaTrader 5: each filled order produces one deal; a deal opens (`in`), closes (`out`) or reverses (`inout`) a position; the position id is the ticket of the opening order. Hedging accounts hold one position per trade. Netting accounts hold one position per symbol, and an order larger than the opposite position reverses it.
 
