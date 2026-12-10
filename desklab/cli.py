@@ -59,9 +59,15 @@ def cmd_charts(args):
     cfg = config.load(args.config)
     start, end = train_window(cfg)
     with db.connect(args.db) as con:
-        charts.stale_episode(con).write_image(out / "stale_episode.png", scale=2)
         flagged = detect.flags(con, cfg, start, end)
-        charts.markout_curves(con, flagged, start, end).write_image(out / "markout_curves.png", scale=2)
+        figures = {
+            "stale_episode": charts.stale_episode(con),
+            "markout_curves": charts.markout_curves(con, flagged, start, end),
+        }
+    for name, fig in figures.items():
+        # a static image needs fixed room for the axis labels
+        fig.update_layout(margin=dict(l=80, r=30, b=70))
+        fig.write_image(out / f"{name}.png", scale=2)
     print(f"charts written to {out}")
 
 

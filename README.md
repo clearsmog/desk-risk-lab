@@ -4,7 +4,7 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation and the core checks are built. A dashboard, alerts, a daily report and an A/B routing test are next.
+Status: the simulation, the core checks and a three-page dashboard are built. Alerts, a daily report and an A/B routing test are next.
 
 ## Run
 
@@ -15,6 +15,7 @@ uv run desklab detect --score   # flag accounts from days 1-3, compare with the 
 uv run desklab sql 01           # any check in sql/ by number: exposure against limits
 uv run desklab sql 07           # LP execution quality
 uv run desklab charts           # writes docs/img/*.png
+uv run streamlit run app.py     # the dashboard
 uv run pytest -q
 ```
 
@@ -54,6 +55,22 @@ LP execution quality, days 1 to 3 (check 07):
 
 LP1 slips both ways, so it is passing on the market. LP2 never slips but rejects when the price has moved (last look). LP3 is the slowest, rejects the most, and only ever slips against us.
 
+## Dashboard
+
+`uv run streamlit run app.py` opens three pages. Every figure comes from one file in `sql/`, and each section shows that SQL.
+
+**Monitor.** A replay clock steps through the week. At the chosen time the page shows house P&L by book, each symbol's position against its limit, how the position got there, and which accounts and routes it comes from.
+
+![Monitor page](docs/img/dashboard_monitor.png)
+
+**Client flow.** Markout curves by flag, the account table with the evidence behind each flag, and one account's markout, holding times and trades.
+
+![Client flow page](docs/img/dashboard_clients.png)
+
+**LP and feed quality.** Rejects, latency and slippage direction per LP, the feed faults found from the quotes, the quotes around any one fault, and the hours when the client spread widens.
+
+![LP and feed quality page](docs/img/dashboard_quality.png)
+
 ### Three of the checks
 
 Markout (`sql/00_views.sql`): how far the reference price moved in the client's favour after each opening fill.
@@ -91,13 +108,17 @@ GROUP BY symbol
 |---|---|
 | `01_exposure.sql` | House net position per symbol against its limit, at a given time |
 | `01b_route_exposure.sql` | Open positions and volume by route (B-book, each LP, hedges) |
+| `01c_exposure_history.sql` | House position against its limit every 5 minutes |
+| `01d_top_accounts.sql` | The accounts with the largest open B-book position per symbol |
 | `02_house_pnl.sql` | House P&L by symbol and book: realised, floating, markup, commission |
 | `03_account_scorecard.sql` | Per account: trades, P&L, win rate, holding time, swap avoided |
+| `03b_account_trades.sql` | One account's trades with edge at the fill and markouts |
 | `04_markout.sql` | Per account and horizon: mean markout and its t-statistic |
 | `05_stale_quote.sql` | Per account: share of entries on a stale price |
 | `06_news_window.sql` | Per account: share of volume opened around news |
 | `07_lp_quality.sql` | Per LP: rejects, latency, slippage and its direction |
 | `08_feed_quality.sql` | LP feed faults: frozen quotes and off-market prices |
+| `08b_spread_by_hour.sql` | Client spread by symbol and hour |
 | `09_flags.sql` | One flag per account from checks 03 to 06 |
 
 ## Market data
@@ -162,5 +183,6 @@ The bridge:
 - Prices run 24 hours a day for five days with no session breaks.
 - Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
 - Swaps, margin calls and stop-outs are not applied yet.
+- An overflow hedge is opened when a symbol passes its limit but is not closed when the clients' position falls back. The house can then be left holding the hedge alone (USOIL on Thursday in the Monitor screenshot).
 - The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.
 - Detection is scored against behaviour I generated. The rules would need recalibrating on real flow.

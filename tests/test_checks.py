@@ -16,11 +16,12 @@ def con(world):
 @pytest.fixture(scope="module")
 def window(con):
     first, last = db.period(con)
-    return {"from_ts": first, "to_ts": last, "as_of": last}
+    account = con.execute("SELECT min(account) FROM trades").fetchall()[0][0]
+    return {"from_ts": first, "to_ts": last, "as_of": last, "account": account}
 
 
 def test_every_check_runs(con, window):
-    for name in ("01", "01b", "02", "03", "04", "05", "06", "07", "08"):
+    for name in ("01", "01b", "01c", "01d", "02", "03", "03b", "04", "05", "06", "07", "08", "08b"):
         assert len(db.run(con, name, **window)) > 0, name
 
 
@@ -84,6 +85,15 @@ def test_exposure_matches_deals_and_open_trades(con, world):
     bh = b[b["login"].isin(hedging)]
     assert np.allclose(d1, (bh["side"] * bh["lots"]).groupby(bh["symbol"]).sum().round(2).loc[d1.index])
     assert (got["utilisation"] >= 0).all()
+
+
+def test_exposure_history_ends_at_the_snapshot(con, world):
+    start = pd.Timestamp(world["cfg"]["sim"]["start"])
+    as_of = start + pd.Timedelta(hours=15)
+    history = db.run(con, "01c", from_ts=start, to_ts=as_of)
+    last = history.groupby("symbol").tail(1).set_index("symbol")["house_net_lots"]
+    snapshot = db.run(con, "01", as_of=as_of - pd.Timedelta(milliseconds=1)).set_index("symbol")["house_net_lots"]
+    assert np.allclose(last, snapshot.loc[last.index])
 
 
 def test_house_pnl(con, world, window):
