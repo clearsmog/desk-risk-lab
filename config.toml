@@ -237,6 +237,22 @@ n_symbols = 3
 hold_s = 900
 hold_sigma = 1.0
 
+# Detection. Flags are computed on the first train_days and judged on the rest.
+[detect]
+train_days = 3
+
+[flags]
+min_trades = 30            # fewer trades than this is too little evidence
+t_min = 3.0                # t-statistic a mean markout must exceed
+la_share_under_10s = 0.5   # latency arbitrage: share of trades held under 10 seconds
+la_share_stale = 0.4       # latency arbitrage: share of entries on a stale price
+news_min_trades = 5        # news: trades opened in a news window
+news_share_lots = 0.5      # news: share of volume opened in a news window
+swap_min_rollovers = 3     # swap abuse: nights a position was carried
+swap_min_usd = 500         # swap abuse: swap a normal account would have paid
+scalp_min_trades = 50
+scalp_median_hold_s = 60
+
 # MT5-style symbol specification.
 # pip: quoting unit used for spreads and markouts. point = 10^-digits.
 # spread_pips: LP1 normal spread. markup_pips: total added by the broker (half per side).

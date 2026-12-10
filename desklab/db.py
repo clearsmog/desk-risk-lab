@@ -1,8 +1,11 @@
-"""DuckDB is the query store: every parquet table becomes a DuckDB table of the same name."""
+"""DuckDB is the query store. Every check is a .sql file in sql/, run through run()."""
 
+import re
 from pathlib import Path
 
 import duckdb
+
+SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
 
 
 def connect(db_path="desk.duckdb", read_only=True):
@@ -10,7 +13,7 @@ def connect(db_path="desk.duckdb", read_only=True):
 
 
 def load(data_dir, db_path="desk.duckdb"):
-    """(Re)create one table per parquet file or folder in data_dir. Returns row counts."""
+    """(Re)create one table per parquet file or folder in data_dir, then the views."""
     counts = {}
     with duckdb.connect(str(db_path)) as con:
         for p in sorted(Path(data_dir).iterdir()):
@@ -18,5 +21,26 @@ def load(data_dir, db_path="desk.duckdb"):
             con.execute(
                 f"CREATE OR REPLACE TABLE {p.stem} AS SELECT * FROM read_parquet('{source}')"
             )
-            counts[p.stem] = con.execute(f"SELECT count(*) FROM {p.stem}").fetchone()[0]
+            counts[p.stem] = con.execute(f"SELECT count(*) FROM {p.stem}").fetchall()[0][0]
+        con.execute(sql_text("00_views"))
     return counts
+
+
+def sql_text(name):
+    """The text of sql/<name>.sql. A number prefix is enough: '04' finds 04_markout.sql."""
+    path = SQL_DIR / f"{name}.sql"
+    if not path.exists():
+        path = next(SQL_DIR.glob(f"{name}_*.sql"))
+    return path.read_text()
+
+
+def run(con, name, **params):
+    """Run one check and return a DataFrame. Only the $parameters the file uses are passed."""
+    text = sql_text(name)
+    used = set(re.findall(r"\$(\w+)", text))
+    return con.execute(text, {k: params[k] for k in used}).df()
+
+
+def period(con):
+    """(first, last) timestamp of the client feed."""
+    return con.execute("SELECT min(ts), max(ts) FROM ticks").fetchall()[0]

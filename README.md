@@ -4,16 +4,101 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation is built (market data, clients, bridge, MT5-style orders and deals). The checks come next.
+Status: the simulation and the core checks are built. A dashboard, alerts, a daily report and an A/B routing test are next.
 
 ## Run
 
 ```
 uv sync
-uv run desklab build      # 5 simulated days, about 11 million rows, about 12 seconds
-uv run desklab charts     # writes docs/img/*.png
+uv run desklab build            # 5 simulated days, about 11 million rows, about 15 seconds
+uv run desklab detect --score   # flag accounts from days 1-3, compare with the planted labels
+uv run desklab sql 01           # any check in sql/ by number: exposure against limits
+uv run desklab sql 07           # LP execution quality
+uv run desklab charts           # writes docs/img/*.png
 uv run pytest -q
 ```
+
+## Findings
+
+The simulation plants a few accounts that trade in ways a dealing desk cares about (listed under "Clients" below) among 245 ordinary retail accounts. The checks see only what a desk would see: quotes, orders and deals. Flags are computed from the first three days.
+
+| Planted behaviour | Accounts planted | Flagged | Correct | Missed |
+|---|---|---|---|---|
+| Latency arbitrage | 5 | 5 | 5 | 0 |
+| News trading | 5 | 5 | 5 | 0 |
+| Informed (5-minute edge) | 3 | 1 | 1 | 2 |
+| Swap-free carry | 3 | 3 | 3 | 0 |
+| Scalping (watch list, not toxic) | 15 | 14 | 14 | 1 |
+
+No retail or institutional account was flagged, including the most profitable retail accounts.
+
+Two of the three informed accounts were missed. Their edge builds over minutes, so each trade says little, and three days of trades did not reach the evidence bar (t above 3). With all five days, two of the three are flagged. Latency arbitrage is caught quickly because its edge is there one second after every fill.
+
+![Markout curves by flag](docs/img/markout_curves.png)
+
+What separates the groups:
+
+- **Latency arbitrage.** The five accounts win 64% to 72% of their trades and hold for about 5 seconds, which a scalper also does. The difference is where they are one second after the fill: 1.5 spreads ahead, while every other group is 0.8 spreads behind. Two thirds of their entries were at a price already on the wrong side of the reference mid (a stale quote); for every other group that share is under 1%.
+- **News.** More than 90% of their volume is opened in the 30 seconds before a scheduled release. Their markout is negative at 1 and 5 seconds and large after the release.
+- **Scalpers.** Same holding times as the arbitrageurs, no edge at any horizon. They are listed to watch, not as toxic.
+
+The stale quotes all come from one LP. Check 08 finds the episodes from the quotes alone: 465 in three days, every one of them a labelled LP3 fault (it finds 35% of all labelled faults; the rest are freezes shorter than half a second or during which the price moved less than 1.5 spreads).
+
+LP execution quality, days 1 to 3 (check 07):
+
+| LP | Orders | Reject rate | Latency p50 / p95 (ms) | Fills worse than quoted | Fills better than quoted |
+|---|---|---|---|---|---|
+| LP1 | 1,889 | 0.2% | 30 / 69 | 1.5% | 1.3% |
+| LP2 | 741 | 4.7% | 61 / 143 | 0% | 0% |
+| LP3 | 613 | 8.3% | 117 / 265 | 3.9% | 0% |
+
+LP1 slips both ways, so it is passing on the market. LP2 never slips but rejects when the price has moved (last look). LP3 is the slowest, rejects the most, and only ever slips against us.
+
+### Three of the checks
+
+Markout (`sql/00_views.sql`): how far the reference price moved in the client's favour after each opening fill.
+
+```sql
+SELECT t.position_id, t.account, t.symbol, t.ts, h.horizon_s,
+       t.side * (r.mid - t.price) / s.pip AS markout_pips
+FROM trades t
+JOIN symbols s ON s.symbol = t.symbol
+CROSS JOIN (SELECT unnest([1, 5, 30, 60, 300]) AS horizon_s) h
+ASOF JOIN ref_mid r
+  ON r.symbol = t.symbol AND t.ts + to_seconds(h.horizon_s) >= r.ts;
+```
+
+Stale-quote entries (`sql/05_stale_quote.sql`): a normal fill is on the wrong side of the mid, so its edge is negative. An edge above half a spread means the client dealt on a price that was behind the market.
+
+```sql
+SELECT t.account,
+       t.side * (r.mid - t.price) / s.pip AS edge_pips
+FROM trades t
+JOIN symbols s ON s.symbol = t.symbol
+ASOF JOIN ref_mid r ON r.symbol = t.symbol AND t.ts >= r.ts
+```
+
+House exposure against limits (`sql/01_exposure.sql`): the house is the other side of every B-book deal.
+
+```sql
+SELECT symbol, sum(side * lots) AS client_net_lots
+FROM deals
+WHERE route = 'B-book' AND ts <= $as_of::TIMESTAMP
+GROUP BY symbol
+```
+
+| File | Question |
+|---|---|
+| `01_exposure.sql` | House net position per symbol against its limit, at a given time |
+| `01b_route_exposure.sql` | Open positions and volume by route (B-book, each LP, hedges) |
+| `02_house_pnl.sql` | House P&L by symbol and book: realised, floating, markup, commission |
+| `03_account_scorecard.sql` | Per account: trades, P&L, win rate, holding time, swap avoided |
+| `04_markout.sql` | Per account and horizon: mean markout and its t-statistic |
+| `05_stale_quote.sql` | Per account: share of entries on a stale price |
+| `06_news_window.sql` | Per account: share of volume opened around news |
+| `07_lp_quality.sql` | Per LP: rejects, latency, slippage and its direction |
+| `08_feed_quality.sql` | LP feed faults: frozen quotes and off-market prices |
+| `09_flags.sql` | One flag per account from checks 03 to 06 |
 
 ## Market data
 
@@ -77,3 +162,5 @@ The bridge:
 - Prices run 24 hours a day for five days with no session breaks.
 - Stop-loss and take-profit levels are checked every 10 seconds, not on every tick.
 - Swaps, margin calls and stop-outs are not applied yet.
+- The flag thresholds were set before looking at the results, with one change afterwards: the news rule first required a positive markout and missed two news accounts that had not made money yet. It now looks only at where the volume is.
+- Detection is scored against behaviour I generated. The rules would need recalibrating on real flow.
