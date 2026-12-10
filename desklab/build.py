@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .sim import feed, lp, market
+from .sim import agents, bridge, feed, lp, market, prices
 
 SYMBOL_COLUMNS = [
     "asset_class", "digits", "pip", "contract_size", "profit_ccy", "spread_pips",
@@ -56,3 +56,30 @@ def build_market(cfg, out_dir):
     truth.to_parquet(out / "truth_feed.parquet", index=False)
     counts |= {"symbols": len(symbols), "news_events": len(news), "truth_feed": len(truth)}
     return counts
+
+
+def build_flow(cfg, out_dir):
+    """Write accounts, routing_rules, orders, deals, lp_fills and the truth tables."""
+    out = Path(out_dir)
+    # a separate generator, so changing the clients does not change the market
+    rng = np.random.default_rng([cfg["sim"]["seed"], 1000])
+    ticks, lps = prices.load(out, cfg["symbols"])
+
+    accounts, truth_accounts = agents.make_accounts(cfg, rng)
+    rules = pd.DataFrame(
+        [
+            {"grp": grp, "symbol": symbol, "book": g["book"], "valid_from": market.to_ts(cfg, 0)}
+            for grp, g in cfg["groups"].items()
+            for symbol in cfg["symbols"]
+        ]
+    )
+    intents = agents.make_intents(cfg, truth_accounts, ticks, lps, rng)
+    orders, deals, lp_fills, truth_deals = bridge.run(cfg, accounts, intents, ticks, lps, rng)
+
+    tables = {
+        "accounts": accounts, "routing_rules": rules, "orders": orders, "deals": deals,
+        "lp_fills": lp_fills, "truth_accounts": truth_accounts, "truth_deals": truth_deals,
+    }
+    for name, df in tables.items():
+        df.to_parquet(out / f"{name}.parquet", index=False)
+    return {name: len(df) for name, df in tables.items()}

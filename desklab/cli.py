@@ -11,6 +11,7 @@ def cmd_build(args):
         cfg["sim"]["days"] = args.days
     t0 = time.perf_counter()
     build.build_market(cfg, args.data)
+    build.build_flow(cfg, args.data)
     counts = db.load(args.data, args.db)
     for table, rows in counts.items():
         print(f"{table:<14}{rows:>12,}")

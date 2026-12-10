@@ -14,14 +14,21 @@ activity = [0.4, 0.4, 0.4, 0.4, 0.5, 0.6, 0.8, 1.2, 1.3, 1.2, 1.1, 1.0,
 event_rate = 0.1          # chance the mid moves in one 100 ms step at average activity
 micro_jumps_per_day = 30  # small sudden moves per symbol per day
 micro_jump_spreads = 4    # their size (sd), in normal LP1 spreads
-news_jump_spreads = 40    # size (sd) of the jump at a news release
-news_burst = 6            # extra volatility right after a release (multiple of normal)
+news_jump_spreads = 100   # size (sd) of the jump at a news release
+news_burst = 4            # extra volatility right after a release (multiple of normal)
 news_burst_tau_s = 20     # decay time of that burst
 news_widen = 3            # extra LP spread around a release (multiple of normal)
 news_widen_tau_s = 40     # decay time of the widening
 news_widen_lead_s = 5     # LPs widen this long before the release
 
 # synthetic calendar: day is 1-based from sim.start, time is UTC
+# a medium release jumps 0.4 times as far as a high one
+[[news]]
+day = 1
+time = "15:00"
+name = "US ISM manufacturing"
+importance = "medium"
+
 [[news]]
 day = 2
 time = "13:30"
@@ -29,37 +36,214 @@ name = "US CPI"
 importance = "high"
 
 [[news]]
+day = 3
+time = "13:15"
+name = "US ADP employment"
+importance = "medium"
+
+[[news]]
+day = 3
+time = "15:00"
+name = "US ISM services"
+importance = "medium"
+
+[[news]]
+day = 4
+time = "13:30"
+name = "US jobless claims"
+importance = "medium"
+
+[[news]]
 day = 5
 time = "13:30"
 name = "US NFP"
 importance = "high"
 
+# Execution: latency_ms is the median time to answer an order. The LP rejects (last look)
+# if the market has moved against it by more than tolerance_spreads since the price it quoted.
+# slippage: "symmetric" fills at the new price either way, "none" fills at the quoted price,
+# "asymmetric" passes on only the moves that hurt the client.
 [lps.LP1]
 lag_ms = 5
 spread_mult = 1.0
 size_lots = 50
+latency_ms = 30
+tolerance_spreads = 1.5
+slippage = "symmetric"
 
 [lps.LP2]
 lag_ms = 20
-spread_mult = 1.3
+spread_mult = 1.1
 size_lots = 30
+latency_ms = 60
+tolerance_spreads = 0.8
+slippage = "none"
 
 # the slow LP: sometimes freezes its quote, sometimes sends an off-market price
 [lps.LP3]
 lag_ms = 80
-spread_mult = 1.2
+spread_mult = 1.1
 size_lots = 20
+latency_ms = 120
+tolerance_spreads = 1.0
+slippage = "asymmetric"
 stale_per_day = 60        # random freezes per symbol per day
 stale_on_jump = 0.6       # chance of a freeze starting just before a sudden move
 stale_s = [0.5, 3.0]      # freeze length, seconds
 off_market_per_day = 3
 off_market_spreads = 8    # how far off, in normal spreads
 
+[bridge]
+hedge_to = 0.8            # after a limit breach, hedge the B-book back to this share of the limit
+retry_ms = 500            # a client whose close was rejected tries again after this long
+network_ms = [20, 50]     # delay between a fast client's decision and the order reaching the server
+
+# Account groups. book: where the group's orders go (A = passed to an LP, B = kept in house).
+[groups.retail]
+book = "B"
+margin_mode = "hedging"
+leverage = 500
+swap_free = false
+commission_per_lot = 0.0
+
+[groups.retail-net]
+book = "B"
+margin_mode = "netting"
+leverage = 500
+swap_free = false
+commission_per_lot = 0.0
+
+[groups.pro]
+book = "B"
+margin_mode = "hedging"
+leverage = 200
+swap_free = false
+commission_per_lot = 0.0
+
+[groups.islamic]
+book = "B"
+margin_mode = "hedging"
+leverage = 500
+swap_free = true
+commission_per_lot = 0.0
+
+[groups.inst]
+book = "A"
+margin_mode = "hedging"
+leverage = 100
+swap_free = false
+commission_per_lot = 3.0  # USD per lot per side
+
+# Client archetypes. These labels are written only to truth_accounts.
+# groups: share of the archetype's accounts placed in each group. balance, lot_median: medians.
+# hold_s: median planned holding time. sl_vol / tp_vol: stop-loss and take-profit distance
+# as a share of the symbol's daily volatility.
+[agents.retail_directional]
+style = "random"
+count = 200
+groups = { retail = 0.92, islamic = 0.08 }
+balance = 3000
+trades_per_day = 4
+lot_median = 0.1
+n_symbols = 2
+hold_s = 7200
+hold_sigma = 1.5
+sl_vol = 0.5
+tp_vol = 0.25
+
+[agents.retail_active]
+style = "random"
+count = 45
+groups = { retail = 0.5, retail-net = 0.5 }
+balance = 8000
+trades_per_day = 20
+lot_median = 0.2
+n_symbols = 2
+hold_s = 600
+hold_sigma = 1.0
+sl_vol = 0.15
+tp_vol = 0.10
+
+# trades with the last few seconds' move; no information about the future
+[agents.scalper]
+style = "momentum"
+count = 15
+groups = { pro = 1.0 }
+balance = 20000
+trades_per_day = 60
+lot_median = 0.5
+n_symbols = 2
+hold_s_choices = [8, 30, 60]   # each account gets one of these as its median hold
+lookback_s = 5
+
+# watches a fast feed (LP1) and trades when the client feed is behind it
+[agents.latency_arb]
+style = "latency"
+count = 5
+groups = { retail = 0.6, pro = 0.4 }
+balance = 15000
+lot_median = 1.5
+n_symbols = 3
+participation = 0.5       # share of opportunities each account takes
+min_edge_spreads = 0.3    # edge required beyond the broker's markup
+reaction_ms = [150, 400]
+exit_delay_s = [0.5, 5.0] # closes this long after the client feed has caught up
+camouflage = { trades_per_day = 8, lot_median = 0.2, hold_s = 900, hold_sigma = 1.0 }
+
+# opens just before a release, right about the direction more often than not
+[agents.news_trader]
+style = "news"
+count = 5
+groups = { retail = 0.5, pro = 0.5 }
+balance = 25000
+lot_median = 2.0
+n_symbols = 3
+participation = 0.9
+accuracy = 0.70
+lead_s = [5, 30]
+hold_s = [60, 300]
+camouflage = { trades_per_day = 1, lot_median = 0.2, hold_s = 900, hold_sigma = 1.0 }
+
+# right about the next 5 minutes three times out of four
+[agents.informed]
+style = "informed"
+count = 3
+groups = { pro = 1.0 }
+balance = 100000
+trades_per_day = 25
+lot_median = 3.0
+n_symbols = 2
+horizon_s = 300
+accuracy = 0.75
+
+# swap-free accounts that hold the side which would normally pay swap, and never close
+[agents.swap_carry]
+style = "carry"
+count = 3
+groups = { islamic = 1.0 }
+balance = 50000
+lot_median = 4.0
+positions = 3
+symbols = ["XAUUSD", "EURUSD"]
+
+[agents.institutional]
+style = "random"
+count = 10
+groups = { inst = 1.0 }
+balance = 500000
+trades_per_day = 40
+lot_median = 3.0
+n_symbols = 3
+hold_s = 900
+hold_sigma = 1.0
+
 # MT5-style symbol specification.
 # pip: quoting unit used for spreads and markouts. point = 10^-digits.
 # spread_pips: LP1 normal spread. markup_pips: total added by the broker (half per side).
-# swap_long / swap_short: points per lot per night. swap_3day: weekday charged x3 (0 = Sunday).
+# swap_long / swap_short: points per lot per night. swap_3day: weekday charged x3.
+# popularity: how often clients pick the symbol (not part of the symbol specification).
 [symbols.XAUUSD]
+popularity = 0.4
 asset_class = "metal"
 digits = 2
 pip = 0.1
@@ -71,11 +255,12 @@ spread_pips = 2.5
 markup_pips = 1.0
 swap_long = -45.0
 swap_short = 22.0
-swap_3day = 3
+swap_3day = "wednesday"
 margin_rate = 0.002
-limit_usd = 20_000_000
+limit_usd = 10_000_000
 
 [symbols.EURUSD]
+popularity = 0.2
 asset_class = "fx"
 digits = 5
 pip = 0.0001
@@ -87,11 +272,12 @@ spread_pips = 0.2
 markup_pips = 0.4
 swap_long = -6.5
 swap_short = 2.1
-swap_3day = 3
+swap_3day = "wednesday"
 margin_rate = 0.002
-limit_usd = 10_000_000
+limit_usd = 3_000_000
 
 [symbols.GBPUSD]
+popularity = 0.1
 asset_class = "fx"
 digits = 5
 pip = 0.0001
@@ -103,11 +289,12 @@ spread_pips = 0.4
 markup_pips = 0.5
 swap_long = -3.2
 swap_short = 0.4
-swap_3day = 3
+swap_3day = "wednesday"
 margin_rate = 0.002
-limit_usd = 10_000_000
+limit_usd = 3_000_000
 
 [symbols.USDJPY]
+popularity = 0.1
 asset_class = "fx"
 digits = 3
 pip = 0.01
@@ -119,11 +306,12 @@ spread_pips = 0.3
 markup_pips = 0.4
 swap_long = 9.5
 swap_short = -21.0
-swap_3day = 3
+swap_3day = "wednesday"
 margin_rate = 0.002
-limit_usd = 10_000_000
+limit_usd = 3_000_000
 
 [symbols.USOIL]
+popularity = 0.1
 asset_class = "commodity"
 digits = 2
 pip = 0.01
@@ -135,11 +323,12 @@ spread_pips = 2.0
 markup_pips = 1.0
 swap_long = -1.2
 swap_short = 0.3
-swap_3day = 3
+swap_3day = "wednesday"
 margin_rate = 0.01
-limit_usd = 3_000_000
+limit_usd = 1_000_000
 
 [symbols.US500]
+popularity = 0.1
 asset_class = "index"
 digits = 1
 pip = 0.1
@@ -151,6 +340,6 @@ spread_pips = 4.0
 markup_pips = 2.0
 swap_long = -12.0
 swap_short = 3.0
-swap_3day = 5
+swap_3day = "friday"
 margin_rate = 0.01
-limit_usd = 5_000_000
+limit_usd = 2_000_000

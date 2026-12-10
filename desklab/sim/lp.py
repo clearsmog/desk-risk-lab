@@ -53,7 +53,7 @@ def quotes(cfg, symbol, lp_name, mid, jump_steps, rng):
         update[s:e] = False
     steps = np.flatnonzero(update)
 
-    quote_mid = mid[steps] + rng.normal(0, 0.1 * spread, len(steps))
+    quote_mid = mid[steps] + rng.normal(0, 0.2 * spread, len(steps))
     n_off = rng.poisson(lp.get("off_market_per_day", 0) * cfg["sim"]["days"])
     off = rng.choice(len(steps), size=n_off, replace=False)
     quote_mid[off] += rng.choice([-1, 1], n_off) * lp.get("off_market_spreads", 0) * spread

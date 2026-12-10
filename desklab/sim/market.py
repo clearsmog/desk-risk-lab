@@ -9,6 +9,7 @@ import numpy as np
 STEP_MS = 100
 STEPS_PER_DAY = 24 * 3600 * 1000 // STEP_MS
 STEPS_PER_HOUR = STEPS_PER_DAY // 24
+NEWS_SIZE = {"high": 1.0, "medium": 0.4}
 
 
 def n_steps(cfg):
@@ -81,7 +82,8 @@ def mid_path(cfg, sym, rng):
     n_micro = rng.poisson(m["micro_jumps_per_day"] * cfg["sim"]["days"])
     micro = rng.choice(n, size=n_micro, replace=False, p=act / act.sum())
     logret[micro] += rng.normal(0, m["micro_jump_spreads"] * spread, n_micro) / sym["price"]
-    logret[news] += rng.normal(0, m["news_jump_spreads"] * spread, len(news)) / sym["price"]
+    size = np.array([NEWS_SIZE[ev["importance"]] for _, ev in news_steps(cfg)])
+    logret[news] += rng.normal(0, m["news_jump_spreads"] * spread * size) / sym["price"]
 
     mid = sym["price"] * np.exp(np.cumsum(logret))
     jump_steps = np.sort(np.concatenate([micro, np.array(news, dtype=int)]))
