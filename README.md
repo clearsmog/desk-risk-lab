@@ -4,7 +4,25 @@ A small simulated FX/CFD broker for practising dealing-desk risk monitoring: thr
 
 Personal project. All data is synthetic, and every parameter in `config.toml` is an assumption.
 
-Status: the simulation, the checks, a four-page dashboard, alerts, a daily report, LP reconciliation, an A/B routing test, a deal investigator, and the rollover, margin and gap checks are built.
+```
+config.toml  (symbols, LPs, client groups and archetypes, limits, thresholds, seed)
+     |
+     v
+market: one mid price per symbol, news jumps
+     |
+     +--> LP1, LP2, LP3 quotes (own spread, delay, LP3 freezes)   -> lp_quotes
+     +--> client feed: best bid and ask across LPs plus markup    -> ticks
+     |
+     v
+clients: account archetypes read the client feed and send orders
+     |
+     v
+bridge: B-book fill in house | A-book order to an LP (latency, last look,
+        reject, slippage) | overflow hedge       -> orders, deals, lp_fills
+     |
+     v
+DuckDB  -->  sql/*.sql  -->  flags, alerts, daily report, deal investigator, dashboard
+```
 
 ## Run
 
@@ -45,9 +63,9 @@ Two of the three informed accounts were missed. Their edge builds over minutes, 
 
 What separates the groups:
 
-- **Latency arbitrage.** The five accounts win 64% to 72% of their trades and hold for about 5 seconds, which a scalper also does. The difference is where they are one second after the fill: 1.5 spreads ahead, while every other group is 0.8 spreads behind. Two thirds of their entries were at a price already on the wrong side of the reference mid (a stale quote); for every other group that share is under 1%.
+- **Latency arbitrage.** The five accounts win 64% to 72% of their trades and hold for about 5 seconds. A fast scalper looks the same on those two numbers. The difference is where they are one second after the fill: 1.5 spreads ahead, while every other group is 0.8 spreads behind. Two thirds of their entries were at a price already on the wrong side of the reference mid (a stale quote); for every other group that share is under 1%.
 - **News.** More than 90% of their volume is opened in the 30 seconds before a scheduled release. Their markout is negative at 1 and 5 seconds and large after the release.
-- **Scalpers.** Same holding times as the arbitrageurs, no edge at any horizon. They are listed to watch, not as toxic.
+- **Scalpers.** Holds of seconds to a minute, no edge at any horizon. They are listed to watch, not as toxic.
 
 The stale quotes all come from one LP. Check 08 finds the episodes from the quotes alone: 465 in three days, every one of them a labelled LP3 fault (it finds 35% of all labelled faults; the rest are freezes shorter than half a second or during which the price moved less than 1.5 spreads).
 
@@ -191,7 +209,9 @@ Every `feed_fault` alert falls in an hour where a fault was planted for that LP 
 
 `sql/12_recon.sql` compares every A-book client deal with the LP fill for the same order and returns the breaks. The simulated week has none; the test deletes a fill, changes a volume and deletes a deal, and expects those three breaks.
 
-### Three of the checks
+## The SQL
+
+Three of the checks, then the full list.
 
 Markout (`sql/00_views.sql`): how far the reference price moved in the client's favour after each opening fill.
 
@@ -308,6 +328,7 @@ The bridge:
 
 ## Limits
 
+- Nothing here connects to a real platform: no MT5 server or Manager API, no bridge, no FIX session. The tables follow MT5's order, deal and position model; the bridge is a simulation of the steps a real one takes.
 - Symbols move independently of each other apart from the shared news times.
 - LPs show one price and one size each (top of book only), and order size does not affect the fill.
 - Prices run 24 hours a day for five days with no session breaks.
